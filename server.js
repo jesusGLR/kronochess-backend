@@ -8,6 +8,16 @@ const { Chess } = require('chess.js');
 const User = require('./src/models/User');
 const PartidaActiva = require('./src/models/PartidaActiva');
 
+const app = express();require('dotenv').config(); // <-- Debe ser la línea 1
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+const cors = require('cors');
+const mongoose = require('mongoose');
+const { Chess } = require('chess.js');
+const User = require('./src/models/User');
+const PartidaActiva = require('./src/models/PartidaActiva');
+
 const app = express();
 
 app.use(cors());
@@ -32,8 +42,10 @@ if (!process.env.MONGO_URI) {
   process.exit(1);
 }
 
-mongoose.connect(process.env.MONGO_URI)
-  .then(() => console.log('✅ Conectado exitosamente a MongoDB Atlas (Nube)'))
+mongoose.connect(process.env.MONGO_URI, {
+  dbName: 'ajedrez_db'
+})
+  .then(() => console.log('✅ Conectado exitosamente a MongoDB Atlas (ajedrez_db)'))
   .catch(err => {
     console.error('❌ Error al conectar a MongoDB Atlas:', err);
     process.exit(1);
@@ -43,7 +55,8 @@ mongoose.connect(process.env.MONGO_URI)
 app.get('/health', (req, res) => {
   res.status(200).json({
     ok: true,
-    mongoConectado: mongoose.connection.readyState === 1
+    mongoConectado: mongoose.connection.readyState === 1,
+    baseDeDatos: mongoose.connection.name
   });
 });
 
