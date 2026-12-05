@@ -7,19 +7,15 @@ const mongoose = require('mongoose');
 const { Chess } = require('chess.js');
 const User = require('./src/models/User');
 const PartidaActiva = require('./src/models/PartidaActiva');
-
 const app = express();require('dotenv').config(); // <-- Debe ser la línea 1
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
-const cors = require('cors');
 const mongoose = require('mongoose');
 const { Chess } = require('chess.js');
 const User = require('./src/models/User');
 const PartidaActiva = require('./src/models/PartidaActiva');
-
 const app = express();
-
 app.use(cors());
 app.use(express.json());
 
