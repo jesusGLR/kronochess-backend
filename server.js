@@ -1474,11 +1474,55 @@ io.on('connection', async (socket) => {
     emitirLobbyStats();
   });
 });
+
 // ==========================================
-// ASISTENTE IA GRATUITO (GEMINI API)
+// ASISTENTE IA GRATUITO (GEMINI API + ANTI-SPAM)
 // ==========================================
+const historialPeticionesIA = new Map();
+
+function verificarLimiteIA(ip) {
+  const ahora = Date.now();
+  const registro = historialPeticionesIA.get(ip) || { minuto: [], hora: [] };
+
+  // Limpiar marcas de tiempo vencidas (60 s y 1 hora)
+  registro.minuto = registro.minuto.filter((t) => ahora - t < 60 * 1000);
+  registro.hora = registro.hora.filter((t) => ahora - t < 60 * 60 * 1000);
+
+  if (registro.minuto.length >= 8) {
+    return 'Estás enviando preguntas muy rápido. Espera unos segundos antes de volver a consultar.';
+  }
+  if (registro.hora.length >= 60) {
+    return 'Alcanzaste el límite de 60 consultas por hora. Intenta de nuevo más tarde.';
+  }
+
+  registro.minuto.push(ahora);
+  registro.hora.push(ahora);
+  historialPeticionesIA.set(ip, registro);
+
+  // Evitar crecimiento indefinido en memoria
+  if (historialPeticionesIA.size > 2000) {
+    const primeraClave = historialPeticionesIA.keys().next().value;
+    historialPeticionesIA.delete(primeraClave);
+  }
+
+  return null;
+}
+
 app.post('/api/assistant', async (req, res) => {
   try {
+    const ipCliente =
+      String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'anon')
+        .split(',')[0]
+        .trim();
+
+    const errorLimite = verificarLimiteIA(ipCliente);
+    if (errorLimite) {
+      return res.status(429).json({
+        exito: false,
+        mensaje: errorLimite,
+      });
+    }
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return res.status(503).json({
@@ -1520,7 +1564,7 @@ Instrucciones:
     ];
 
     const response = await fetch(
-     `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
