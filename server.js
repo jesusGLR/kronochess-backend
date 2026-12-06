@@ -1474,6 +1474,88 @@ io.on('connection', async (socket) => {
     emitirLobbyStats();
   });
 });
+// ==========================================
+// ASISTENTE IA GRATUITO (GEMINI API)
+// ==========================================
+app.post('/api/assistant', async (req, res) => {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({
+        exito: false,
+        mensaje: 'El asistente IA aún no tiene configurada GEMINI_API_KEY en el servidor.',
+      });
+    }
+
+    const { message, history = [], context = {} } = req.body || {};
+    if (!message || typeof message !== 'string') {
+      return res.status(400).json({ exito: false, mensaje: 'Mensaje inválido.' });
+    }
+
+    const systemPrompt = `Eres el asistente integrado de "Krono Chess", una aplicación de ajedrez online y contra IA.
+Contexto actual del jugador:
+- Vista: ${context.activeView || 'menú'}
+- Modo: ${context.gameMode || 'ai'}
+- Elo actual: ${context.elo ?? 1000}
+- Monedas: ${context.coins ?? 200}
+
+Reglas de Krono Chess que debes conocer:
+- Elo inicial: 1000. Solo cambian Elo las partidas públicas del Lobby Online de al menos 4 jugadas completas (8 medios movimientos). Los bots y salas privadas no cambian Elo.
+- Monedas: se inicia con 200. Se ganan en partidas públicas (+30 victoria, +15 tablas, +5 derrota completa, 0 abandono) y al vencer bots. Los cosméticos comprados se conservan para siempre aunque luego baje el Elo.
+- Análisis: botones Atrás/Adelante debajo del tablero muestran errores, mejores jugadas y una flecha cian.
+
+Instrucciones:
+- Responde en español, de forma breve, clara y amigable (máximo 3 párrafos cortos).
+- Responde dudas sobre Krono Chess y también consejos o reglas de ajedrez.`;
+
+    const contents = [
+      ...history.slice(-6).map((m) => ({
+        role: m.role === 'user' ? 'user' : 'model',
+        parts: [{ text: String(m.text || '').slice(0, 800) }],
+      })),
+      {
+        role: 'user',
+        parts: [{ text: message.slice(0, 800) }],
+      },
+    ];
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          generationConfig: {
+            temperature: 0.6,
+            maxOutputTokens: 450,
+          },
+        }),
+      }
+    );
+
+    const data = await response.json();
+    if (!response.ok) {
+      return res.status(response.status).json({
+        exito: false,
+        mensaje: data?.error?.message || 'Límite gratuito alcanzado temporalmente. Intenta en unos segundos.',
+      });
+    }
+
+    const reply =
+      data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
+      'No pude generar una respuesta en este momento.';
+
+    return res.status(200).json({ exito: true, reply });
+  } catch (error) {
+    console.error('Error en /api/assistant:', error);
+    return res.status(500).json({
+      exito: false,
+      mensaje: 'Error interno al consultar el asistente IA.',
+    });
+  }
+});
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
