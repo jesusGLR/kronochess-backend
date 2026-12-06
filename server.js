@@ -882,911 +882,596 @@ function dispararInvitacionAmigo(socket, { usuarioOrigen, usuarioDestino, tiempo
   socket.emit('notificacion', `¡Invitación enviada con éxito a @${usuarioDestino}!`);
 }
 
-io.on('connection', (socket) => {
-  console.log(`Usuario conectado: ${socket.id}`);
+// ==========================================
+// PROTOCOLO COMPATIBLE CON APP.TSX / ONLINEMODAL
+// ==========================================
+if (!global.colaEspera) global.colaEspera = [];
 
-  socket.on('registrar_usuario_socket', (nombreUsuario) => {
-    try {
-      if (nombreUsuario && typeof nombreUsuario === 'string') {
-        const usernameClean = nombreUsuario.trim();
-        socket.join(usernameClean);
-        socket.join(usernameClean.toLowerCase());
+function emitirLobbyStats() {
+  const onlineCount = io.sockets.sockets.size;
+  const queueCount = global.colaEspera.length;
+  const activeRoomsCount = Object.values(salas).filter((s) => s.partidaIniciada && !s.gameOver).length;
+  io.emit('lobby_stats', { onlineCount, queueCount, activeRoomsCount });
+}
 
-        global.usuariosConectados[usernameClean] = socket.id;
-        global.usuariosConectados[usernameClean.toLowerCase()] = socket.id;
-      }
-    } catch (err) {
-      console.error("Error al registrar socket:", err);
-    }
-  });
+function generarCodigoSala() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = 'KRN-';
+  for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
+  return salas[code] ? generarCodigoSala() : code;
+}
 
-  socket.on('reconectar_partida', async ({ userId, usuario }) => {
-    try {
-      for (const salaId in salas) {
-        const sala = salas[salaId];
-        const jugadorIndex = sala.jugadores.findIndex(j => j.userId && String(j.userId) === String(userId));
+function iniciarRelojSala(salaId) {
+  const sala = salas[salaId];
+  if (!sala || sala.intervalId || sala.tiempoBlancas <= 0) return;
 
-        if (jugadorIndex !== -1 && !sala.gameOver) {
-          const viejoSocketId = sala.jugadores[jugadorIndex].id;
-          if (global.temporizadoresDesconexion[viejoSocketId]) {
-            clearTimeout(global.temporizadoresDesconexion[viejoSocketId]);
-            delete global.temporizadoresDesconexion[viejoSocketId];
-          }
+  sala.intervalId = setInterval(async () => {
+    const s = salas[salaId];
+    if (!s || !s.partidaIniciada || s.gameOver) return;
 
-          sala.jugadores[jugadorIndex].id = socket.id;
-          socket.join(salaId);
-
-          if (usuario) {
-            global.usuariosConectados[usuario] = socket.id;
-            global.usuariosConectados[usuario.toLowerCase()] = socket.id;
-          }
-
-          socket.emit('sala_unida', {
-            sala: salaId,
-            esAnfitrion: sala.jugadores[jugadorIndex].color === 'w',
-            color: sala.jugadores[jugadorIndex].color,
-            juegoIniciado: true,
-            fen: sala.game.fen(),
-            partidaIniciada: true,
-            tiempoBlancas: sala.tiempoBlancas,
-            tiempoNegras: sala.tiempoNegras,
-            jugadores: sala.jugadores
-          });
-
-          io.to(salaId).emit('notificacion', `✅ ¡${usuario || 'El jugador'} se ha reconectado a la partida!`);
-          return;
-        }
-      }
-    } catch (err) {
-      console.error("Error al reconectar partida:", err);
-    }
-  });
-
-  socket.on('salir_sala', async ({ sala, partidaIniciada }) => {
-    try {
-      if (sala && salas[sala]) {
-        const salaObj = salas[sala];
-        if (partidaIniciada && !salaObj.gameOver) {
-          await procesarAbandonoYActualizarElo(sala, io, socket.id);
-        } else {
-          socket.to(sala).emit('jugador_desconectado', { mensaje: 'El oponente ha abandonado la sala.' });
-        }
-        destruirSala(sala);
-        await PartidaActiva.deleteOne({ salaId: sala });
-        socket.leave(sala);
-      }
-    } catch (err) {
-      console.error("Error al salir de la sala:", err);
-    }
-  });
-
-  socket.on('invitar_amigo_inteligente', (data) => {
-    try {
-      dispararInvitacionAmigo(socket, data || {});
-    } catch (err) {
-      console.error("Error en invitación inteligente:", err);
-    }
-  });
-
-  socket.on('enviar_reto_amigo', (data) => {
-    try {
-      dispararInvitacionAmigo(socket, data || {});
-    } catch (err) {
-      console.error("Error en envío de reto:", err);
-    }
-  });
-
-  socket.on('aceptar_reto_amigo', async ({ retador, sala: salaId, socketIdRetador, tiempo, incremento }) => {
-    try {
-      if (!salaId || !socketIdRetador) {
-        socket.emit('notificacion', 'Datos de sala o retador inválidos.');
+    if (s.game.turn() === 'w') {
+      s.tiempoBlancas = Math.max(0, s.tiempoBlancas - 1);
+      if (s.tiempoBlancas === 0) {
+        await cerrarPartida(salaId, 'b', 'Tiempo agotado para las Blancas');
         return;
       }
-
-      const usernameInvitado = Object.keys(global.usuariosConectados).find(k => global.usuariosConectados[k] === socket.id);
-      const userInvitado = usernameInvitado ? await User.findOne({ usuario: { $regex: regexExactoInsensible(usernameInvitado) } }) : null;
-
-      const socketRetador = io.sockets.sockets.get(socketIdRetador);
-      const usernameRetador = socketRetador
-        ? Object.keys(global.usuariosConectados).find(k => global.usuariosConectados[k] === socketIdRetador)
-        : retador;
-      const userRetador = usernameRetador ? await User.findOne({ usuario: { $regex: regexExactoInsensible(usernameRetador) } }) : null;
-
-      const tiempoSeleccionado = tiempo !== undefined ? Number(tiempo) : (salas[salaId]?.tiempoBlancas || 300);
-      const incrementoPartida = incremento !== undefined ? Number(incremento) : (salas[salaId]?.incremento ?? 2);
-
-      if (!salas[salaId]) {
-        salas[salaId] = {
-          jugadores: [],
-          game: new Chess(),
-          tiempoBlancas: tiempoSeleccionado,
-          tiempoNegras: tiempoSeleccionado,
-          tiempoBlancasOriginal: tiempoSeleccionado,
-          incremento: incrementoPartida,
-          historialMovimientos: [],
-          partidaIniciada: false,
-          intervalId: null,
-          gameOver: false
-        };
-      }
-
-      const jugadorBlanco = {
-        id: socketIdRetador,
-        userId: userRetador ? userRetador._id : null,
-        color: 'w',
-        usuario: userRetador ? userRetador.usuario : (retador || 'Blancas'),
-        elo: userRetador?.elo || 1200,
-        avatar: userRetador?.avatar || '',
-        cosmeticosEquipados: userRetador?.cosmeticosEquipados || {}
-      };
-
-      const jugadorNegro = {
-        id: socket.id,
-        userId: userInvitado ? userInvitado._id : null,
-        color: 'b',
-        usuario: userInvitado ? userInvitado.usuario : 'Negras',
-        elo: userInvitado?.elo || 1200,
-        avatar: userInvitado?.avatar || '',
-        cosmeticosEquipados: userInvitado?.cosmeticosEquipados || {}
-      };
-
-      salas[salaId].jugadores = [jugadorBlanco, jugadorNegro];
-      salas[salaId].tiempoBlancas = tiempoSeleccionado;
-      salas[salaId].tiempoNegras = tiempoSeleccionado;
-      salas[salaId].tiempoBlancasOriginal = tiempoSeleccionado;
-      salas[salaId].incremento = incrementoPartida;
-      salas[salaId].partidaIniciada = true;
-
-      if (socketRetador) socketRetador.join(salaId);
-      socket.join(salaId);
-
-      io.to(socketIdRetador).emit('sala_unida', {
-        sala: salaId,
-        esAnfitrion: true,
-        color: 'w',
-        juegoIniciado: true,
-        fen: salas[salaId].game.fen(),
-        partidaIniciada: true,
-        tiempoBlancas: tiempoSeleccionado,
-        tiempoNegras: tiempoSeleccionado,
-        jugadores: salas[salaId].jugadores,
-        cosmeticosEquipados: jugadorBlanco.cosmeticosEquipados
-      });
-
-      socket.emit('sala_unida', {
-        sala: salaId,
-        esAnfitrion: false,
-        color: 'b',
-        juegoIniciado: true,
-        fen: salas[salaId].game.fen(),
-        partidaIniciada: true,
-        tiempoBlancas: tiempoSeleccionado,
-        tiempoNegras: tiempoSeleccionado,
-        jugadores: salas[salaId].jugadores,
-        cosmeticosEquipados: jugadorNegro.cosmeticosEquipados
-      });
-
-      io.to(salaId).emit('iniciar_partida', {
-        sala: salaId,
-        tiempoBlancas: tiempoSeleccionado,
-        tiempoNegras: tiempoSeleccionado,
-        fen: salas[salaId].game.fen(),
-        jugadores: salas[salaId].jugadores,
-        mensaje: `¡Partida aceptada! Comienza el duelo.`
-      });
-
-      iniciarTemporizadorSala(salaId, io);
-    } catch (err) {
-      console.error("Error al aceptar reto:", err);
-      socket.emit('notificacion', 'Error al iniciar la partida por reto.');
-    }
-  });
-
-  socket.on('rechazar_reto_amigo', ({ socketIdRetador }) => {
-    try {
-      if (socketIdRetador) {
-        io.to(socketIdRetador).emit('notificacion', 'Tu amigo rechazó el reto.');
-      }
-    } catch (err) {
-      console.error("Error al rechazar reto:", err);
-    }
-  });
-
-  socket.on('enviar_mensaje_privado', ({ socketIdDestino, remitente, mensaje }) => {
-    try {
-      if (socketIdDestino && mensaje) {
-        io.to(socketIdDestino).emit('recibir_mensaje_privado', {
-          remitente,
-          texto: String(mensaje).trim(),
-          hora: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        });
-      }
-    } catch (err) {
-      console.error("Error en mensaje privado:", err);
-    }
-  });
-
-  socket.on('obtener_reto_diario', async ({ userId }) => {
-    try {
-      if (!esObjectIdValido(userId)) return;
-      const user = await User.findById(userId);
-      if (!user) return;
-
-      const diaActual = user.diaRetoActual || 1;
-      const retoGenerado = generarRetoAutomatico(diaActual);
-
-      const hoy = new Date().toDateString();
-      const ultimaFecha = user.ultimaFechaRetoCompletado ? new Date(user.ultimaFechaRetoCompletado).toDateString() : null;
-      const yaCompletadoHoy = (ultimaFecha === hoy);
-
-      socket.emit('actualizacion_reto_diario', {
-        reto: retoGenerado,
-        dia: diaActual,
-        completadoHoy: yaCompletadoHoy
-      });
-    } catch (err) {
-      console.error("Error al obtener reto diario:", err);
-    }
-  });
-
-  socket.on('completar_reto_diario', async ({ userId }) => {
-    try {
-      if (!esObjectIdValido(userId)) return;
-      const user = await User.findById(userId);
-      if (!user) return;
-
-      const hoy = new Date().toDateString();
-      const ultimaFecha = user.ultimaFechaRetoCompletado ? new Date(user.ultimaFechaRetoCompletado).toDateString() : null;
-
-      if (ultimaFecha === hoy) {
-        socket.emit('notificacion', 'Ya reclamaste tu recompensa de hoy. ¡Vuelve mañana!');
+    } else {
+      s.tiempoNegras = Math.max(0, s.tiempoNegras - 1);
+      if (s.tiempoNegras === 0) {
+        await cerrarPartida(salaId, 'w', 'Tiempo agotado para las Negras');
         return;
       }
-
-      if (!user.retoCumplidoHoy) {
-        socket.emit('notificacion', 'Tienes que cumplir con el reto para poder cobrar la recompensa.');
-        return;
-      }
-
-      const diaActual = user.diaRetoActual || 1;
-      const retoGenerado = generarRetoAutomatico(diaActual);
-      const recompensa = retoGenerado.recompensaElo;
-
-      user.elo += recompensa;
-      const recompensaMonedas = 150;
-      user.monedas = (user.monedas || 0) + recompensaMonedas;
-      user.diaRetoActual = diaActual + 1;
-      user.ultimaFechaRetoCompletado = new Date();
-      user.retoCumplidoHoy = false;
-      await user.save();
-
-      socket.emit('reto_completado_exito', {
-        nuevoElo: user.elo,
-        nuevasMonedas: user.monedas,
-        mensaje: `¡Reto superado! Ganaste +${recompensa} puntos Elo 🏆`
-      });
-    } catch (err) {
-      console.error("Error al completar reto diario:", err);
     }
-  });
 
-  if (!global.colaEspera) {
-    global.colaEspera = [];
+    io.to(salaId).emit('actualizar_tiempo', {
+      tiempoBlancas: s.tiempoBlancas,
+      tiempoNegras: s.tiempoNegras,
+    });
+  }, 1000);
+}
+
+async function cerrarPartida(salaId, winner, reason, abandonaSocketId = null) {
+  const sala = salas[salaId];
+  if (!sala || sala.gameOver) return;
+  sala.gameOver = true;
+  if (sala.intervalId) {
+    clearInterval(sala.intervalId);
+    sala.intervalId = null;
   }
 
-  socket.on('buscar_partida_elo', async (data) => {
+  const jW = sala.jugadores.find((j) => j.color === 'w');
+  const jB = sala.jugadores.find((j) => j.color === 'b');
+  const isShortGame = (sala.historialMovimientos?.length || 0) < 8;
+  const isRanked = Boolean(sala.isRankedElo);
+
+  let eloDeltaW = 0;
+  let eloDeltaB = 0;
+  let coinsW = 0;
+  let coinsB = 0;
+  let userDocW = null;
+  let userDocB = null;
+
+  try {
+    if (jW && jB && esObjectIdValido(jW.userId) && esObjectIdValido(jB.userId)) {
+      userDocW = await User.findById(jW.userId);
+      userDocB = await User.findById(jB.userId);
+
+      if (userDocW && userDocB && !isShortGame) {
+        const resW = winner === 'w' ? 1 : winner === 'b' ? 0 : 0.5;
+        if (isRanked) {
+          const calc = calcularNuevoElo(userDocW.elo, userDocB.elo, resW);
+          eloDeltaW = calc.cambioA;
+          eloDeltaB = calc.cambioB;
+          userDocW.elo = calc.nuevoEloA;
+          userDocB.elo = calc.nuevoEloB;
+          coinsW = winner === 'w' ? 30 : winner === 'draw' ? 15 : abandonaSocketId === jW.id ? 0 : 5;
+          coinsB = winner === 'b' ? 30 : winner === 'draw' ? 15 : abandonaSocketId === jB.id ? 0 : 5;
+        }
+
+        userDocW.monedas = (userDocW.monedas ?? 200) + coinsW;
+        userDocW.partidasJugadas += 1;
+        if (winner === 'w') userDocW.partidasGanadas += 1;
+        else if (winner === 'b') userDocW.partidasPerdidas += 1;
+        else userDocW.partidasEmpatadas += 1;
+        userDocW.historialPartidas.push({
+          id: salaId,
+          fecha: new Date(),
+          oponente: userDocB.usuario,
+          resultado: winner === 'w' ? '1-0' : winner === 'b' ? '0-1' : '1/2-1/2',
+          precision: 85,
+          movimientos: sala.historialMovimientos || [],
+        });
+        await userDocW.save();
+
+        userDocB.monedas = (userDocB.monedas ?? 200) + coinsB;
+        userDocB.partidasJugadas += 1;
+        if (winner === 'b') userDocB.partidasGanadas += 1;
+        else if (winner === 'w') userDocB.partidasPerdidas += 1;
+        else userDocB.partidasEmpatadas += 1;
+        userDocB.historialPartidas.push({
+          id: salaId,
+          fecha: new Date(),
+          oponente: userDocW.usuario,
+          resultado: winner === 'b' ? '1-0' : winner === 'w' ? '0-1' : '1/2-1/2',
+          precision: 85,
+          movimientos: sala.historialMovimientos || [],
+        });
+        await userDocB.save();
+      }
+    }
+  } catch (err) {
+    console.error('Error al cerrar partida:', err);
+  }
+
+  const mapUser = (u) =>
+    u
+      ? {
+          id: String(u._id),
+          username: u.usuario,
+          elo: u.elo,
+          coins: u.monedas ?? 200,
+          wins: u.partidasGanadas || 0,
+          losses: u.partidasPerdidas || 0,
+          draws: u.partidasEmpatadas || 0,
+          unlockedIds: u.cosmeticosComprados || [],
+        }
+      : undefined;
+
+  if (jW) {
+    io.to(jW.id).emit('partida_finalizada', {
+      winner,
+      myColor: 'w',
+      reason,
+      eloDelta: eloDeltaW,
+      coinsEarned: coinsW,
+      isShortGame,
+      isRankedElo: isRanked,
+      usuario: mapUser(userDocW),
+    });
+  }
+  if (jB) {
+    io.to(jB.id).emit('partida_finalizada', {
+      winner,
+      myColor: 'b',
+      reason,
+      eloDelta: eloDeltaB,
+      coinsEarned: coinsB,
+      isShortGame,
+      isRankedElo: isRanked,
+      usuario: mapUser(userDocB),
+    });
+  }
+
+  await PartidaActiva.deleteOne({ salaId }).catch(() => {});
+  emitirLobbyStats();
+}
+
+function emitirPartidaEncontrada(salaId, reconnected = false) {
+  const sala = salas[salaId];
+  if (!sala) return;
+  const jugadoresPayload = sala.jugadores.map((j) => ({
+    userId: String(j.userId || j.id),
+    username: j.usuario,
+    elo: j.elo || 1000,
+    color: j.color,
+    frame: j.frame || 'acero',
+    pieceSet: j.pieceSet || 'madera',
+    trailVfx: j.trailVfx || 'humo',
+    captureVfx: j.captureVfx || 'cristal',
+    connected: j.connected !== false,
+  }));
+
+  sala.jugadores.forEach((j) => {
+    io.to(j.id).emit('partida_encontrada', {
+      sala: salaId,
+      isRankedElo: Boolean(sala.isRankedElo),
+      miColor: j.color,
+      fen: sala.game.fen(),
+      tiempoBlancas: sala.tiempoBlancas,
+      tiempoNegras: sala.tiempoNegras,
+      increment: sala.incremento || 0,
+      jugadores: jugadoresPayload,
+      moves: sala.historialMovimientos || [],
+      reconnected,
+    });
+  });
+}
+
+io.on('connection', async (socket) => {
+  const token = socket.handshake?.auth?.token;
+  let authUser = null;
+  if (esObjectIdValido(token)) {
+    authUser = await User.findById(token).lean().catch(() => null);
+  }
+
+  socket.data.userId = authUser ? String(authUser._id) : token || socket.id;
+  socket.data.username = authUser?.usuario || 'Jugador';
+  socket.data.elo = authUser?.elo || 1000;
+
+  emitirLobbyStats();
+
+  socket.on('verificar_partida_activa', () => {
+    for (const salaId in salas) {
+      const s = salas[salaId];
+      if (s.gameOver || !s.partidaIniciada) continue;
+      const idx = s.jugadores.findIndex((j) => String(j.userId) === String(socket.data.userId));
+      if (idx !== -1) {
+        const oldId = s.jugadores[idx].id;
+        if (global.temporizadoresDesconexion[oldId]) {
+          clearTimeout(global.temporizadoresDesconexion[oldId]);
+          delete global.temporizadoresDesconexion[oldId];
+        }
+        s.jugadores[idx].id = socket.id;
+        s.jugadores[idx].connected = true;
+        socket.join(salaId);
+        emitirPartidaEncontrada(salaId, true);
+        io.to(salaId).emit('estado_conexion_sala', { status: 'all_connected' });
+        return;
+      }
+    }
+  });
+
+  socket.on('buscar_partida_elo', async (data = {}) => {
     try {
-      const { userId, usuario, elo, avatar, tiempo, incremento } = data || {};
-      const tiempoSeleccionado = tiempo !== undefined ? Number(tiempo) : 300;
-      const incrementoSeleccionado = incremento !== undefined ? Number(incremento) : 2;
+      const tiempo = Number(data.tiempo ?? 600);
+      const incremento = Number(data.incremento ?? 0);
 
-      const docUsuarioActual = esObjectIdValido(userId) ? await User.findById(userId).lean() : null;
-      const cosmeticosActual = docUsuarioActual?.cosmeticosEquipados || {};
+      if (esObjectIdValido(socket.data.userId)) {
+        const fresh = await User.findById(socket.data.userId).lean().catch(() => null);
+        if (fresh) {
+          socket.data.username = fresh.usuario;
+          socket.data.elo = fresh.elo || 1000;
+        }
+      }
 
-      global.colaEspera = global.colaEspera.filter(item => item.socketId !== socket.id);
+      global.colaEspera = global.colaEspera.filter(
+        (item) => item.socketId !== socket.id && String(item.userId) !== String(socket.data.userId)
+      );
 
-      const oponenteIndex = global.colaEspera.findIndex(item => {
-        const mismoUsuario = (item.userId && userId && String(item.userId) === String(userId)) ||
-          (item.usuario && usuario && item.usuario.toLowerCase() === usuario.toLowerCase());
-        const rangoValido = Math.abs(item.elo - (elo || 1200)) <= 300;
-        return rangoValido && !mismoUsuario;
-      });
+      const oppIdx = global.colaEspera.findIndex(
+        (item) =>
+          String(item.userId) !== String(socket.data.userId) &&
+          item.tiempo === tiempo &&
+          item.incremento === incremento &&
+          Math.abs((item.elo || 1000) - socket.data.elo) <= 400
+      );
 
-      if (oponenteIndex !== -1) {
-        const oponente = global.colaEspera.splice(oponenteIndex, 1)[0];
+      if (oppIdx !== -1) {
+        const opp = global.colaEspera.splice(oppIdx, 1)[0];
         const salaId = `ELO_${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-        const tiempoFinalPartida = oponente.tiempo !== undefined ? Number(oponente.tiempo) : tiempoSeleccionado;
-        const incrementoFinalPartida = oponente.incremento !== undefined ? Number(oponente.incremento) : incrementoSeleccionado;
-
-        const docOponente = esObjectIdValido(oponente.userId) ? await User.findById(oponente.userId).lean() : null;
-
-        const jugadorBlancoInfo = {
-          id: oponente.socketId,
-          userId: oponente.userId,
-          usuario: oponente.usuario || 'Jugador 1',
-          elo: oponente.elo || 1200,
-          avatar: oponente.avatar || docOponente?.avatar || '',
-          cosmeticosEquipados: docOponente?.cosmeticosEquipados || oponente.cosmeticosEquipados || {},
-          color: 'w'
-        };
-
-        const jugadorNegroInfo = {
-          id: socket.id,
-          userId: userId,
-          usuario: usuario || 'Jugador 2',
-          elo: elo || 1200,
-          avatar: avatar || docUsuarioActual?.avatar || '',
-          cosmeticosEquipados: cosmeticosActual,
-          color: 'b'
-        };
 
         salas[salaId] = {
-          jugadores: [jugadorBlancoInfo, jugadorNegroInfo],
-          tiempoBlancas: tiempoFinalPartida,
-          tiempoNegras: tiempoFinalPartida,
-          tiempoBlancasOriginal: tiempoFinalPartida,
-          incremento: incrementoFinalPartida,
-          historialMovimientos: [],
+          isRankedElo: true,
+          jugadores: [
+            {
+              id: opp.socketId,
+              userId: opp.userId,
+              usuario: opp.username,
+              elo: opp.elo,
+              color: 'w',
+              frame: opp.frame || 'acero',
+              pieceSet: opp.pieceSet || 'madera',
+              trailVfx: opp.trailVfx || 'humo',
+              captureVfx: opp.captureVfx || 'cristal',
+              connected: true,
+            },
+            {
+              id: socket.id,
+              userId: socket.data.userId,
+              usuario: socket.data.username,
+              elo: socket.data.elo,
+              color: 'b',
+              frame: data.frame || 'acero',
+              pieceSet: data.pieceSet || 'madera',
+              trailVfx: data.trailVfx || 'humo',
+              captureVfx: data.captureVfx || 'cristal',
+              connected: true,
+            },
+          ],
+          game: new Chess(),
           partidaIniciada: true,
+          tiempoBlancas: tiempo,
+          tiempoNegras: tiempo,
+          tiempoBlancasOriginal: tiempo,
+          incremento,
+          historialMovimientos: [],
           intervalId: null,
           gameOver: false,
-          game: new Chess()
         };
 
-        const socketOponente = io.sockets.sockets.get(oponente.socketId);
-        if (socketOponente) socketOponente.join(salaId);
+        const oppSock = io.sockets.sockets.get(opp.socketId);
+        if (oppSock) oppSock.join(salaId);
         socket.join(salaId);
 
-        io.to(oponente.socketId).emit('sala_unida', {
-          sala: salaId,
-          esAnfitrion: true,
-          color: 'w',
-          juegoIniciado: true,
-          fen: salas[salaId].game.fen(),
-          partidaIniciada: true,
-          tiempoBlancas: tiempoFinalPartida,
-          tiempoNegras: tiempoFinalPartida,
-          jugadores: salas[salaId].jugadores
-        });
-
-        socket.emit('sala_unida', {
-          sala: salaId,
-          esAnfitrion: false,
-          color: 'b',
-          juegoIniciado: true,
-          fen: salas[salaId].game.fen(),
-          partidaIniciada: true,
-          tiempoBlancas: tiempoFinalPartida,
-          tiempoNegras: tiempoFinalPartida,
-          jugadores: salas[salaId].jugadores
-        });
-
-        io.to(salaId).emit('iniciar_partida', {
-          sala: salaId,
-          tiempoBlancas: tiempoFinalPartida,
-          tiempoNegras: tiempoFinalPartida,
-          fen: salas[salaId].game.fen(),
-          jugadores: salas[salaId].jugadores,
-          mensaje: `¡Oponente encontrado! Comienza la partida.`
-        });
-
-        iniciarTemporizadorSala(salaId, io);
+        emitirPartidaEncontrada(salaId, false);
+        iniciarRelojSala(salaId);
+        emitirLobbyStats();
       } else {
-        global.colaEspera = global.colaEspera.filter(item =>
-          item.socketId !== socket.id &&
-          !(userId && item.userId && String(item.userId) === String(userId))
-        );
-
         global.colaEspera.push({
           socketId: socket.id,
-          userId,
-          usuario,
-          elo: elo || 1200,
-          avatar: avatar || docUsuarioActual?.avatar || '',
-          cosmeticosEquipados: cosmeticosActual,
-          tiempo: tiempoSeleccionado,
-          incremento: incrementoSeleccionado
+          userId: socket.data.userId,
+          username: socket.data.username,
+          elo: socket.data.elo,
+          tiempo,
+          incremento,
+          frame: data.frame || 'acero',
+          pieceSet: data.pieceSet || 'madera',
+          trailVfx: data.trailVfx || 'humo',
+          captureVfx: data.captureVfx || 'cristal',
         });
-
-        socket.emit('notificacion', 'Buscando oponente de nivel similar...');
+        socket.emit('buscando_elo', { enCola: true, queueCount: global.colaEspera.length });
+        emitirLobbyStats();
       }
     } catch (err) {
-      console.error("Error en búsqueda por Elo:", err);
-      socket.emit('notificacion', 'Error interno al buscar rival.');
+      console.error('Error en buscar_partida_elo:', err);
+      socket.emit('error_sala', 'Error interno al buscar rival.');
     }
   });
 
   socket.on('cancelar_busqueda_elo', () => {
-    try {
-      if (global.colaEspera) {
-        global.colaEspera = global.colaEspera.filter(item => item.socketId !== socket.id);
-        socket.emit('notificacion', 'Búsqueda de Elo cancelada.');
-      }
-    } catch (err) {
-      console.error("Error al cancelar búsqueda Elo:", err);
-    }
+    global.colaEspera = global.colaEspera.filter((i) => i.socketId !== socket.id);
+    socket.emit('buscando_elo', { enCola: false, queueCount: global.colaEspera.length });
+    emitirLobbyStats();
   });
 
-  socket.on('unirse_sala', ({ sala, tiempo, incremento, userId, usuario }) => {
-    try {
-      const salaTrim = sala ? String(sala).trim().toUpperCase() : '';
-      const tiempoPartida = tiempo !== undefined ? Number(tiempo) : 300;
-      const incrementoPartida = incremento !== undefined ? Number(incremento) : 2;
+  socket.on('crear_sala_privada', (data = {}) => {
+    const tiempo = Number(data.tiempo ?? 600);
+    const incremento = Number(data.incremento ?? 0);
+    const salaId = generarCodigoSala();
 
-      if (!salaTrim) {
-        socket.emit('notificacion', 'Por favor ingresa un código de sala válido.');
-        return;
-      }
-
-      if (!salas[salaTrim]) {
-        salas[salaTrim] = {
-          jugadores: [],
-          game: new Chess(),
-          partidaIniciada: false,
-          tiempoBlancas: tiempoPartida,
-          tiempoNegras: tiempoPartida,
-          tiempoBlancasOriginal: tiempoPartida,
-          incremento: incrementoPartida,
-          historialMovimientos: [],
-          intervalId: null,
-          gameOver: false
-        };
-      }
-
-      const salaActualObj = salas[salaTrim];
-      const yaEstaEnSala = salaActualObj.jugadores.find(j => j.id === socket.id);
-      if (yaEstaEnSala) return;
-
-      if (salaActualObj.jugadores.length === 0) {
-        socket.join(salaTrim);
-        salaActualObj.jugadores.push({
+    salas[salaId] = {
+      isRankedElo: false,
+      jugadores: [
+        {
           id: socket.id,
-          userId: userId || null,
+          userId: socket.data.userId,
+          usuario: socket.data.username,
+          elo: socket.data.elo,
           color: 'w',
-          usuario: usuario || 'Anfitrión'
-        });
+          frame: data.frame || 'acero',
+          pieceSet: data.pieceSet || 'madera',
+          trailVfx: data.trailVfx || 'humo',
+          captureVfx: data.captureVfx || 'cristal',
+          connected: true,
+        },
+      ],
+      game: new Chess(),
+      partidaIniciada: false,
+      tiempoBlancas: tiempo,
+      tiempoNegras: tiempo,
+      tiempoBlancasOriginal: tiempo,
+      incremento,
+      historialMovimientos: [],
+      intervalId: null,
+      gameOver: false,
+    };
 
-        socket.emit('sala_unida', {
-          sala: salaTrim,
-          esAnfitrion: true,
-          color: 'w',
-          juegoIniciado: false,
-          fen: salaActualObj.game.fen(),
-          partidaIniciada: false
-        });
-        return;
-      }
-
-      if (salaActualObj.jugadores.length === 1 && !salaActualObj.partidaIniciada) {
-        const socketIdAnfitrion = salaActualObj.jugadores[0].id;
-        if (socketIdAnfitrion === socket.id) return;
-
-        io.to(socketIdAnfitrion).emit('solicitud_unirse_sala', {
-          sala: salaTrim,
-          solicitanteSocketId: socket.id,
-          nombreSolicitante: usuario || 'Un jugador',
-          tiempo: tiempoPartida
-        });
-
-        socket.emit('esperando_aprobacion', {
-          sala: salaTrim,
-          mensaje: 'Solicitud enviada al anfitrión. Esperando respuesta...'
-        });
-        return;
-      }
-
-      socket.emit('notificacion', '⚠️ La sala ya está ocupada o la partida ya comenzó.');
-    } catch (err) {
-      console.error("Error al unirse a sala:", err);
-    }
+    socket.join(salaId);
+    socket.emit('sala_privada_creada', { sala: salaId });
+    emitirLobbyStats();
   });
 
-  socket.on('aceptar_solicitud_sala', async ({ sala, solicitanteSocketId }) => {
-    try {
-      const salaObj = salas[sala];
-      if (!salaObj) return;
+  socket.on('unirse_sala_privada', (data = {}) => {
+    const salaId = String(data.sala || '').trim().toUpperCase();
+    const sala = salas[salaId];
 
-      const socketSolicitante = io.sockets.sockets.get(solicitanteSocketId);
-      if (!socketSolicitante) {
-        socket.emit('notificacion', 'El jugador que solicitó unirse se desconectó.');
-        return;
+    if (!sala) {
+      socket.emit('error_sala', 'No existe ninguna sala con ese código.');
+      return;
+    }
+    if (sala.partidaIniciada || sala.jugadores.length >= 2) {
+      socket.emit('error_sala', 'La sala ya está llena o la partida ya comenzó.');
+      return;
+    }
+    if (String(sala.jugadores[0].userId) === String(socket.data.userId)) {
+      socket.emit('error_sala', 'No puedes unirte a tu propia sala con la misma cuenta.');
+      return;
+    }
+
+    sala.jugadores.push({
+      id: socket.id,
+      userId: socket.data.userId,
+      usuario: socket.data.username,
+      elo: socket.data.elo,
+      color: 'b',
+      frame: data.frame || 'acero',
+      pieceSet: data.pieceSet || 'madera',
+      trailVfx: data.trailVfx || 'humo',
+      captureVfx: data.captureVfx || 'cristal',
+      connected: true,
+    });
+    sala.partidaIniciada = true;
+
+    socket.join(salaId);
+    emitirPartidaEncontrada(salaId, false);
+    iniciarRelojSala(salaId);
+    emitirLobbyStats();
+  });
+
+  socket.on('actualizar_cosmeticos_sala', (data = {}) => {
+    const sala = salas[data.sala];
+    if (!sala) return;
+    const j = sala.jugadores.find((p) => p.id === socket.id);
+    if (!j) return;
+    if (data.frame) j.frame = data.frame;
+    if (data.pieceSet) j.pieceSet = data.pieceSet;
+    if (data.trailVfx) j.trailVfx = data.trailVfx;
+    if (data.captureVfx) j.captureVfx = data.captureVfx;
+
+    socket.to(data.sala).emit('cosmeticos_oponente_actualizados', {
+      color: j.color,
+      frame: j.frame,
+      pieceSet: j.pieceSet,
+      trailVfx: j.trailVfx,
+      captureVfx: j.captureVfx,
+    });
+  });
+
+  socket.on('jugada', async (data = {}) => {
+    try {
+      const salaId = data.sala;
+      const sala = salas[salaId];
+      if (!sala || sala.gameOver || !sala.partidaIniciada) return;
+
+      const jugador = sala.jugadores.find((j) => j.id === socket.id);
+      if (!jugador || jugador.color !== sala.game.turn()) return;
+
+      const from = data.from || data.move?.from;
+      const to = data.to || data.move?.to;
+      const promotion = data.promotion || data.move?.promotion || 'q';
+
+      const moveRes = sala.game.move({ from, to, promotion });
+      if (!moveRes) return;
+
+      if (sala.tiempoBlancasOriginal > 0 && sala.incremento > 0) {
+        if (moveRes.color === 'w') sala.tiempoBlancas += sala.incremento;
+        else sala.tiempoNegras += sala.incremento;
       }
 
-      const usernameSolicitante = Object.keys(global.usuariosConectados).find(k => global.usuariosConectados[k] === solicitanteSocketId);
-      const userInvitado = usernameSolicitante ? await User.findOne({ usuario: { $regex: regexExactoInsensible(usernameSolicitante) } }) : null;
+      const moveRecord = {
+        san: moveRes.san,
+        from: moveRes.from,
+        to: moveRes.to,
+        promotion: moveRes.promotion,
+        color: moveRes.color,
+        piece: moveRes.piece,
+        fen: sala.game.fen(),
+      };
+      sala.historialMovimientos.push(moveRecord);
 
-      socketSolicitante.join(sala);
-      salaObj.jugadores.push({
-        id: solicitanteSocketId,
-        userId: userInvitado ? userInvitado._id : null,
-        usuario: userInvitado?.usuario || usernameSolicitante || 'Jugador 2',
-        elo: userInvitado?.elo || 1200,
-        avatar: userInvitado?.avatar || '',
-        cosmeticosEquipados: userInvitado?.cosmeticosEquipados || {},
-        color: 'b'
+      io.to(salaId).emit('jugada_confirmada', {
+        move: moveRecord,
+        captured: Boolean(moveRes.captured),
+        promoted: Boolean(moveRes.promotion),
+        isCastle: moveRes.flags.includes('k') || moveRes.flags.includes('q'),
+        inCheck: sala.game.inCheck(),
+        isCheckmate: sala.game.isCheckmate(),
+        trailVfx: data.trailVfx || jugador.trailVfx,
+        captureVfx: data.captureVfx || jugador.captureVfx,
+        pieceSet: data.pieceSet || jugador.pieceSet,
+        frame: data.frame || jugador.frame,
+        tiempoBlancas: sala.tiempoBlancas,
+        tiempoNegras: sala.tiempoNegras,
+        clearPendingDraw: true,
       });
 
-      salaObj.partidaIniciada = true;
-      iniciarTemporizadorSala(sala, io);
-
-      socketSolicitante.emit('sala_unida', {
-        sala: sala,
-        esAnfitrion: false,
-        color: 'b',
-        juegoIniciado: true,
-        fen: salaObj.game.fen(),
-        partidaIniciada: true,
-        jugadores: salaObj.jugadores
-      });
-
-      io.to(sala).emit('iniciar_partida', {
-        sala: sala,
-        tiempoBlancas: salaObj.tiempoBlancas,
-        tiempoNegras: salaObj.tiempoNegras,
-        fen: salaObj.game.fen(),
-        jugadores: salaObj.jugadores,
-        mensaje: '¡Solicitud aceptada! Comienza la partida.'
-      });
+      if (sala.game.isCheckmate()) {
+        await cerrarPartida(salaId, moveRes.color, 'Jaque mate en el tablero');
+      } else if (sala.game.isDraw()) {
+        await cerrarPartida(salaId, 'draw', 'Tablas reglamentarias');
+      }
     } catch (err) {
-      console.error("Error al aceptar solicitud:", err);
+      console.error('Error en jugada:', err);
     }
   });
 
-  socket.on('verificar_sala_existe', ({ sala }, callback) => {
-    try {
-      const salaTrim = sala ? String(sala).trim().toUpperCase() : '';
-      const existe = Boolean(salas[salaTrim] && salas[salaTrim].jugadores.length > 0);
-      if (typeof callback === 'function') {
-        callback({ existe });
-      }
-    } catch (err) {
-      console.error("Error al verificar sala:", err);
-      if (typeof callback === 'function') {
-        callback({ existe: false });
-      }
+  socket.on('enviar_mensaje', (data = {}) => {
+    const sala = salas[data.sala];
+    if (!sala || !data.texto || !String(data.texto).trim()) return;
+    const j = sala.jugadores.find((p) => p.id === socket.id);
+    io.to(data.sala).emit('recibir_mensaje', {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      username: j?.usuario || socket.data.username,
+      texto: String(data.texto).trim().slice(0, 200),
+      hora: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    });
+  });
+
+  socket.on('enviar_emote', (data = {}) => {
+    if (data.sala && data.emote) {
+      socket.to(data.sala).emit('recibir_emote', data.emote);
     }
   });
 
-  socket.on('rechazar_solicitud_sala', ({ solicitanteSocketId }) => {
-    try {
-      const socketSolicitante = io.sockets.sockets.get(solicitanteSocketId);
-      if (socketSolicitante) {
-        socketSolicitante.emit('partida_rechazada', {
-          mensaje: 'El anfitrión ha rechazado tu solicitud para unirte a la sala.'
+  socket.on('ofrecer_tablas', (data = {}) => {
+    const sala = salas[data.sala];
+    if (!sala || sala.gameOver) return;
+    const j = sala.jugadores.find((p) => p.id === socket.id);
+    socket.to(data.sala).emit('recibir_oferta_tablas', { de: j?.usuario || 'Tu rival' });
+    socket.emit('estado_tablas', { pendingFromMe: true });
+  });
+
+  socket.on('responder_tablas', async (data = {}) => {
+    const sala = salas[data.sala];
+    if (!sala || sala.gameOver) return;
+    if (data.aceptado) {
+      await cerrarPartida(data.sala, 'draw', 'Tablas por mutuo acuerdo');
+    } else {
+      io.to(data.sala).emit('tablas_rechazadas');
+      socket.to(data.sala).emit('notificacion_sala', 'Tu rival rechazó las tablas.');
+    }
+  });
+
+  socket.on('rendirse', async (data = {}) => {
+    const sala = salas[data.sala];
+    if (!sala || sala.gameOver) return;
+    const perdedor = sala.jugadores.find((j) => j.id === socket.id);
+    const ganadorColor = perdedor?.color === 'w' ? 'b' : 'w';
+    await cerrarPartida(data.sala, ganadorColor, 'Rendición', socket.id);
+  });
+
+  socket.on('solicitar_revancha', (data = {}) => {
+    const sala = salas[data.sala];
+    if (!sala) return;
+    const j = sala.jugadores.find((p) => p.id === socket.id);
+    sala.revanchaVotes = sala.revanchaVotes || new Set();
+    sala.revanchaVotes.add(socket.id);
+
+    if (sala.revanchaVotes.size >= 2 && sala.jugadores.length === 2) {
+      sala.game = new Chess();
+      sala.gameOver = false;
+      sala.historialMovimientos = [];
+      sala.revanchaVotes.clear();
+      const tmp = sala.jugadores[0].color;
+      sala.jugadores[0].color = sala.jugadores[1].color;
+      sala.jugadores[1].color = tmp;
+      sala.tiempoBlancas = sala.tiempoBlancasOriginal;
+      sala.tiempoNegras = sala.tiempoBlancasOriginal;
+      emitirPartidaEncontrada(data.sala, false);
+      iniciarRelojSala(data.sala);
+    } else {
+      socket.to(data.sala).emit('oponente_quiere_revancha', { de: j?.usuario || 'Tu rival' });
+    }
+  });
+
+  socket.on('salir_sala', async (data = {}) => {
+    const salaId = data.sala;
+    const sala = salas[salaId];
+    if (!sala) return;
+    if (sala.partidaIniciada && !sala.gameOver) {
+      const perdedor = sala.jugadores.find((j) => j.id === socket.id);
+      await cerrarPartida(salaId, perdedor?.color === 'w' ? 'b' : 'w', 'Abandono de sala', socket.id);
+    }
+    destruirSala(salaId);
+    socket.leave(salaId);
+    emitirLobbyStats();
+  });
+
+  socket.on('disconnect', () => {
+    global.colaEspera = global.colaEspera.filter((i) => i.socketId !== socket.id);
+    for (const salaId in salas) {
+      const sala = salas[salaId];
+      const j = sala.jugadores.find((p) => p.id === socket.id);
+      if (!j) continue;
+
+      if (sala.partidaIniciada && !sala.gameOver) {
+        j.connected = false;
+        io.to(salaId).emit('estado_conexion_sala', {
+          status: 'opponent_disconnected',
+          username: j.usuario,
+          color: j.color,
+          secondsLeft: 30,
         });
+        global.temporizadoresDesconexion[socket.id] = setTimeout(async () => {
+          await cerrarPartida(salaId, j.color === 'w' ? 'b' : 'w', 'Desconexión del oponente', socket.id);
+          destruirSala(salaId);
+          delete global.temporizadoresDesconexion[socket.id];
+        }, 30000);
+      } else if (!sala.partidaIniciada) {
+        destruirSala(salaId);
       }
-    } catch (err) {
-      console.error("Error al rechazar solicitud:", err);
     }
-  });
-
-  socket.on('enviar_mensaje', ({ sala, mensaje, remitente, nombreUsuario }) => {
-    try {
-      if (sala && mensaje && String(mensaje).trim()) {
-        socket.to(sala).emit('recibir_mensaje', {
-          id: Date.now().toString(),
-          texto: String(mensaje).trim(),
-          remitente,
-          nombreUsuario: nombreUsuario || (remitente === 'w' ? 'Blancas' : 'Negras'),
-          hora: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        });
-      }
-    } catch (err) {
-      console.error("Error al enviar mensaje:", err);
-    }
-  });
-
-  socket.on('enviar_emote', ({ sala, emote }) => {
-    try {
-      if (sala && emote) {
-        socket.to(sala).emit('recibir_emote', emote);
-      }
-    } catch (err) {
-      console.error("Error al transmitir emote:", err);
-    }
-  });
-
-  socket.on('jugada', async (data) => {
-    try {
-      if (data && data.sala && data.move) {
-        const salaId = data.sala;
-        const sala = salas[salaId];
-
-        if (sala && !sala.gameOver) {
-          const turnoAnterior = sala.game.turn();
-          const moveResult = sala.game.move(data.move);
-          if (!moveResult) return;
-
-          let calidad = 'buena';
-          let explicacionText = 'Jugada sólida de desarrollo y control posicional.';
-          let precisionJugada = Math.floor(Math.random() * 8) + 90;
-
-          if (moveResult.captured) {
-            calidad = 'excelente';
-            explicacionText = `Captura ventajosa de pieza (${moveResult.captured.toUpperCase()}), ganando material en el tablero.`;
-            precisionJugada = Math.floor(Math.random() * 5) + 95;
-          } else if (sala.game.inCheck()) {
-            calidad = 'brillante';
-            explicacionText = '¡Jugada de ataque con jaque directo! Obliga al oponente a responder a la defensiva.';
-            precisionJugada = 99;
-          } else if (Math.random() < 0.15) {
-            calidad = 'inexactitud';
-            explicacionText = 'Inexactitud táctica menor; existía una opción de mayor presión en el centro.';
-            precisionJugada = Math.floor(Math.random() * 10) + 75;
-          }
-
-          const incremento = sala.incremento ?? 2;
-          if (turnoAnterior === 'w') {
-            sala.tiempoBlancas += incremento;
-          } else {
-            sala.tiempoNegras += incremento;
-          }
-
-          if (!sala.historialMovimientos) sala.historialMovimientos = [];
-          sala.historialMovimientos.push({
-            from: data.move.from,
-            to: data.move.to,
-            piece: data.move.piece || 'p',
-            fen: sala.game.fen(),
-            eval: 0.1,
-            quality: calidad,
-            precision: precisionJugada,
-            explicacion: explicacionText,
-            bestMove: ''
-          });
-
-          socket.to(salaId).emit('jugada', data.move);
-
-          io.to(salaId).emit('actualizar_tiempo', {
-            tiempoBlancas: sala.tiempoBlancas,
-            tiempoNegras: sala.tiempoNegras
-          });
-
-          PartidaActiva.findOneAndUpdate(
-            { salaId: salaId },
-            {
-              fen: sala.game.fen(),
-              tiempoBlancas: sala.tiempoBlancas,
-              tiempoNegras: sala.tiempoNegras,
-              turno: sala.game.turn(),
-              historialMovimientos: sala.historialMovimientos,
-              partidaIniciada: sala.partidaIniciada,
-              gameOver: sala.gameOver,
-              actualizadaEn: new Date()
-            },
-            { upsert: true, new: true }
-          ).catch(err => console.error("Error al persistir jugada en BD:", err));
-
-          if (sala.game.isCheckmate()) {
-            const colorGanador = sala.game.turn() === 'w' ? 'b' : 'w';
-            io.to(salaId).emit('notificacion', `¡Jaque Mate! Ganan las piezas ${colorGanador === 'w' ? 'Blancas ⚪' : 'Negras ⚫'}`);
-            await finalizarPartidaYActualizarElo(salaId, io, colorGanador);
-            await PartidaActiva.deleteOne({ salaId: salaId });
-          } else if (sala.game.isDraw() || sala.game.isStalemate()) {
-            io.to(salaId).emit('notificacion', '¡Partida terminada en Tablas (Empate) 🤝!');
-            await finalizarPartidaYActualizarElo(salaId, io, 'empate');
-            await PartidaActiva.deleteOne({ salaId: salaId });
-          }
-        }
-      }
-    } catch (e) {
-      console.log("Error al procesar jugada:", e);
-    }
-  });
-
-  socket.on('ofrecer_tablas', ({ sala }) => {
-    try {
-      if (sala && salas[sala]) {
-        socket.to(sala).emit('recibir_oferta_tablas', {
-          mensaje: 'Tu oponente te ha ofrecido tablas (empate). ¿Deseas aceptar?'
-        });
-        socket.emit('notificacion', 'Oferta de tablas enviada.');
-      }
-    } catch (err) {
-      console.error("Error al ofrecer tablas:", err);
-    }
-  });
-
-  socket.on('responder_tablas', async ({ sala, aceptado }) => {
-    try {
-      if (sala && salas[sala]) {
-        if (aceptado) {
-          await finalizarPartidaYActualizarElo(sala, io, 'empate');
-          await PartidaActiva.deleteOne({ salaId: sala });
-        } else {
-          socket.to(sala).emit('notificacion', 'El oponente rechazó la oferta de tablas.');
-        }
-      }
-    } catch (err) {
-      console.error("Error al responder tablas:", err);
-    }
-  });
-
-  socket.on('rendirse', async ({ sala }) => {
-    try {
-      const salaObj = salas[sala];
-      if (!salaObj || salaObj.gameOver) return;
-
-      salaObj.gameOver = true;
-      if (salaObj.intervalId) {
-        clearInterval(salaObj.intervalId);
-        salaObj.intervalId = null;
-      }
-
-      const jugadorQueAbandona = salaObj.jugadores.find(j => j.id === socket.id);
-      const jugadorQueSeQueda = salaObj.jugadores.find(j => j.id !== socket.id);
-
-      if (jugadorQueAbandona && jugadorQueSeQueda && jugadorQueAbandona.userId && jugadorQueSeQueda.userId) {
-        const userW = await User.findById(salaObj.jugadores.find(j => j.color === 'w')?.userId);
-        const userB = await User.findById(salaObj.jugadores.find(j => j.color === 'b')?.userId);
-
-        if (userW && userB) {
-          const colorGanador = jugadorQueSeQueda.color;
-          let resultadoW = (colorGanador === 'w') ? 1 : 0;
-
-          const calculo = calcularNuevoElo(userW.elo, userB.elo, resultadoW);
-          const movimientosPartida = salaObj.historialMovimientos || [];
-
-          userW.historialPartidas.push({
-            id: sala,
-            fecha: new Date(),
-            oponente: userB.usuario,
-            resultado: colorGanador === 'w' ? '1-0' : '0-1',
-            precision: 80,
-            movimientos: movimientosPartida
-          });
-          userW.elo = calculo.nuevoEloA;
-          userW.partidasJugadas += 1;
-          if (colorGanador === 'w') userW.partidasGanadas += 1; else userW.partidasPerdidas += 1;
-          await userW.save();
-
-          userB.historialPartidas.push({
-            id: sala,
-            fecha: new Date(),
-            oponente: userW.usuario,
-            resultado: colorGanador === 'b' ? '1-0' : '0-1',
-            precision: 80,
-            movimientos: movimientosPartida
-          });
-          userB.elo = calculo.nuevoEloB;
-          userB.partidasJugadas += 1;
-          if (colorGanador === 'b') userB.partidasGanadas += 1; else userB.partidasPerdidas += 1;
-          await userB.save();
-
-          const socketBlancoId = salaObj.jugadores.find(j => j.color === 'w')?.id;
-          const socketNegroId = salaObj.jugadores.find(j => j.color === 'b')?.id;
-
-          if (socketBlancoId) {
-            io.to(socketBlancoId).emit('actualizacion_elo', {
-              nuevoElo: userW.elo,
-              cambioElo: calculo.cambioA,
-              ganadas: userW.partidasGanadas,
-              perdidas: userW.partidasPerdidas,
-              empatadas: userW.partidasEmpatadas,
-              historialPartidas: userW.historialPartidas
-            });
-          }
-
-          if (socketNegroId) {
-            io.to(socketNegroId).emit('actualizacion_elo', {
-              nuevoElo: userB.elo,
-              cambioElo: calculo.cambioB,
-              ganadas: userB.partidasGanadas,
-              perdidas: userB.partidasPerdidas,
-              empatadas: userB.partidasEmpatadas,
-              historialPartidas: userB.historialPartidas
-            });
-          }
-        }
-      }
-      destruirSala(sala);
-      await PartidaActiva.deleteOne({ salaId: sala });
-    } catch (err) {
-      console.error("Error al procesar rendición:", err);
-    }
-  });
-
-  socket.on('solicitar_revancha', ({ sala }) => {
-    try {
-      if (sala && salas[sala]) {
-        socket.to(sala).emit('oponente_quiere_revancha', {
-          mensaje: '¡Tu oponente ha solicitado la revancha!'
-        });
-        socket.emit('notificacion', 'Solicitud de revancha enviada.');
-      }
-    } catch (err) {
-      console.error("Error al solicitar revancha:", err);
-    }
-  });
-
-  socket.on('aceptar_revancha', ({ sala }) => {
-    try {
-      if (sala && salas[sala]) {
-        const salaObj = salas[sala];
-        salaObj.game = new Chess();
-        salaObj.gameOver = false;
-        salaObj.historialMovimientos = [];
-
-        if (salaObj.jugadores.length === 2) {
-          const temp = salaObj.jugadores[0].color;
-          salaObj.jugadores[0].color = salaObj.jugadores[1].color;
-          salaObj.jugadores[1].color = temp;
-        }
-
-        const tiempoInicial = salaObj.tiempoBlancasOriginal || salaObj.tiempoBlancas || 300;
-        salaObj.tiempoBlancas = tiempoInicial;
-        salaObj.tiempoNegras = tiempoInicial;
-
-        salaObj.jugadores.forEach(j => {
-          io.to(j.id).emit('sala_unida', {
-            sala: sala,
-            esAnfitrion: j.color === 'w',
-            color: j.color,
-            juegoIniciado: true,
-            fen: salaObj.game.fen(),
-            partidaIniciada: true,
-            jugadores: salaObj.jugadores
-          });
-        });
-
-        io.to(sala).emit('iniciar_partida', {
-          sala: sala,
-          tiempoBlancas: salaObj.tiempoBlancas,
-          tiempoNegras: salaObj.tiempoNegras,
-          fen: salaObj.game.fen(),
-          jugadores: salaObj.jugadores,
-          mensaje: '¡Revancha aceptada! Nuevos colores asignados.'
-        });
-
-        iniciarTemporizadorSala(sala, io);
-      }
-    } catch (err) {
-      console.error("Error al aceptar revancha:", err);
-    }
-  });
-
-  socket.on('disconnect', async () => {
-    try {
-      console.log(`Usuario desconectado temporalmente: ${socket.id}`);
-
-      if (global.colaEspera) {
-        global.colaEspera = global.colaEspera.filter(item => item.socketId !== socket.id);
-      }
-
-      for (const [key, sId] of Object.entries(global.usuariosConectados)) {
-        if (sId === socket.id) {
-          delete global.usuariosConectados[key];
-        }
-      }
-
-      for (const salaId in salas) {
-        const sala = salas[salaId];
-        const jugadorEnSala = sala.jugadores.find(j => j.id === socket.id);
-
-        if (jugadorEnSala) {
-          if (sala.partidaIniciada && !sala.gameOver) {
-            io.to(salaId).emit('notificacion', `⚠️ Tu oponente se ha desconectado. Esperando reconexión (30s)...`);
-
-            global.temporizadoresDesconexion[socket.id] = setTimeout(async () => {
-              await procesarAbandonoYActualizarElo(salaId, io, socket.id);
-              sala.jugadores = sala.jugadores.filter(j => j.id !== socket.id);
-              if (sala.jugadores.length === 0) {
-                destruirSala(salaId);
-              } else {
-                io.to(salaId).emit('jugador_desconectado');
-              }
-              delete global.temporizadoresDesconexion[socket.id];
-            }, 30000);
-
-          } else {
-            sala.jugadores = sala.jugadores.filter(j => j.id !== socket.id);
-            if (sala.jugadores.length === 0) destruirSala(salaId);
-          }
-        }
-      }
-    } catch (err) {
-      console.error("Error en desconexión:", err);
-    }
+    emitirLobbyStats();
   });
 });
 
