@@ -12,7 +12,6 @@ app.use(cors());
 app.use(express.json());
 
 global.temporizadoresDesconexion = {};
-global.usuariosConectados = {};
 
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -31,7 +30,9 @@ if (!process.env.MONGO_URI) {
 }
 
 mongoose.connect(process.env.MONGO_URI, {
-  dbName: 'ajedrez_db'
+  dbName: 'ajedrez_db',
+  maxPoolSize: 10,
+  serverSelectionTimeoutMS: 5000,
 })
   .then(() => console.log('✅ Conectado exitosamente a MongoDB Atlas (ajedrez_db)'))
   .catch(err => {
@@ -539,9 +540,7 @@ app.post('/api/amigos/lista', async (req, res) => {
 // ==========================================
 const salas = {};
 
-if (!global.usuariosConectados) {
-  global.usuariosConectados = {};
-}
+
 
 function destruirSala(salaId) {
   if (salas[salaId]) {
@@ -607,281 +606,6 @@ function generarRetoAutomatico(dia) {
     recompensaElo: retoSeleccionado.recompensa
   };
 }
-
-async function finalizarPartidaYActualizarElo(salaId, io, colorGanador) {
-  const sala = salas[salaId];
-  if (!sala || sala.gameOver) return;
-
-  sala.gameOver = true;
-  if (sala.intervalId) {
-    clearInterval(sala.intervalId);
-    sala.intervalId = null;
-  }
-
-  try {
-    const jugadorBlanco = sala.jugadores.find(j => j.color === 'w');
-    const jugadorNegro = sala.jugadores.find(j => j.color === 'b');
-
-    if (jugadorBlanco && jugadorNegro && jugadorBlanco.userId && jugadorNegro.userId) {
-      const userW = await User.findById(jugadorBlanco.userId);
-      const userB = await User.findById(jugadorNegro.userId);
-
-      if (userW && userB) {
-        let resultadoW = 0.5;
-        if (colorGanador === 'w') resultadoW = 1;
-        else if (colorGanador === 'b') resultadoW = 0;
-
-        const calculo = calcularNuevoElo(userW.elo, userB.elo, resultadoW);
-        const movimientosPartida = sala.historialMovimientos || [];
-
-        const historialW = {
-          id: salaId,
-          fecha: new Date(),
-          oponente: userB.usuario,
-          resultado: colorGanador === 'w' ? '1-0' : (colorGanador === 'b' ? '0-1' : '1/2-1/2'),
-          precision: Math.floor(Math.random() * 15) + 82,
-          movimientos: movimientosPartida
-        };
-        userW.historialPartidas.push(historialW);
-
-        userW.elo = calculo.nuevoEloA;
-        userW.partidasJugadas += 1;
-        if (colorGanador === 'w') {
-          userW.partidasGanadas += 1;
-          userW.retoCumplidoHoy = true;
-        } else if (colorGanador === 'b') {
-          userW.partidasPerdidas += 1;
-        } else {
-          userW.partidasEmpatadas += 1;
-        }
-        await userW.save();
-
-        const historialB = {
-          id: salaId,
-          fecha: new Date(),
-          oponente: userW.usuario,
-          resultado: colorGanador === 'b' ? '1-0' : (colorGanador === 'w' ? '0-1' : '1/2-1/2'),
-          precision: Math.floor(Math.random() * 15) + 82,
-          movimientos: movimientosPartida
-        };
-        userB.historialPartidas.push(historialB);
-
-        userB.elo = calculo.nuevoEloB;
-        userB.partidasJugadas += 1;
-        if (colorGanador === 'b') {
-          userB.partidasGanadas += 1;
-          userB.retoCumplidoHoy = true;
-        } else if (colorGanador === 'w') {
-          userB.partidasPerdidas += 1;
-        } else {
-          userB.partidasEmpatadas += 1;
-        }
-        await userB.save();
-
-        io.to(jugadorBlanco.id).emit('actualizacion_elo', {
-          nuevoElo: userW.elo,
-          cambioElo: calculo.cambioA,
-          ganadas: userW.partidasGanadas,
-          perdidas: userW.partidasPerdidas,
-          empatadas: userW.partidasEmpatadas,
-          historialPartidas: userW.historialPartidas
-        });
-
-        io.to(jugadorNegro.id).emit('actualizacion_elo', {
-          nuevoElo: userB.elo,
-          cambioElo: calculo.cambioB,
-          ganadas: userB.partidasGanadas,
-          perdidas: userB.partidasPerdidas,
-          empatadas: userB.partidasEmpatadas,
-          historialPartidas: userB.historialPartidas
-        });
-      }
-    }
-  } catch (err) {
-    console.error("Error al actualizar Elo y guardar historial en base de datos:", err);
-  }
-}
-
-async function procesarAbandonoYActualizarElo(salaId, io, socketIdQueAbandona) {
-  const sala = salas[salaId];
-  if (!sala || sala.gameOver) return;
-
-  sala.gameOver = true;
-  if (sala.intervalId) {
-    clearInterval(sala.intervalId);
-    sala.intervalId = null;
-  }
-
-  try {
-    const jugadorQueAbandona = sala.jugadores.find(j => j.id === socketIdQueAbandona);
-    const jugadorQueSeQueda = sala.jugadores.find(j => j.id !== socketIdQueAbandona);
-
-    if (jugadorQueAbandona && jugadorQueSeQueda && jugadorQueAbandona.userId && jugadorQueSeQueda.userId) {
-      const userW = await User.findById(sala.jugadores.find(j => j.color === 'w')?.userId);
-      const userB = await User.findById(sala.jugadores.find(j => j.color === 'b')?.userId);
-
-      if (userW && userB) {
-        const colorGanador = jugadorQueSeQueda.color;
-        let resultadoW = (colorGanador === 'w') ? 1 : 0;
-
-        const calculo = calcularNuevoElo(userW.elo, userB.elo, resultadoW);
-        const movimientosPartida = sala.historialMovimientos || [];
-
-        const historialW = {
-          id: salaId,
-          fecha: new Date(),
-          oponente: userB.usuario,
-          resultado: colorGanador === 'w' ? '1-0' : '0-1',
-          precision: 80,
-          movimientos: movimientosPartida
-        };
-        userW.historialPartidas.push(historialW);
-
-        userW.elo = calculo.nuevoEloA;
-        userW.partidasJugadas += 1;
-        if (colorGanador === 'w') {
-          userW.partidasGanadas += 1;
-          userW.retoCumplidoHoy = true;
-        } else {
-          userW.partidasPerdidas += 1;
-        }
-        await userW.save();
-
-        const historialB = {
-          id: salaId,
-          fecha: new Date(),
-          oponente: userW.usuario,
-          resultado: colorGanador === 'b' ? '1-0' : '0-1',
-          precision: 80,
-          movimientos: movimientosPartida
-        };
-        userB.historialPartidas.push(historialB);
-
-        userB.elo = calculo.nuevoEloB;
-        userB.partidasJugadas += 1;
-        if (colorGanador === 'b') {
-          userB.partidasGanadas += 1;
-          userB.retoCumplidoHoy = true;
-        } else {
-          userB.partidasPerdidas += 1;
-        }
-        await userB.save();
-
-        const socketBlancoId = sala.jugadores.find(j => j.color === 'w')?.id;
-        const socketNegroId = sala.jugadores.find(j => j.color === 'b')?.id;
-
-        if (socketBlancoId) {
-          io.to(socketBlancoId).emit('actualizacion_elo', {
-            nuevoElo: userW.elo,
-            cambioElo: calculo.cambioA,
-            ganadas: userW.partidasGanadas,
-            perdidas: userW.partidasPerdidas,
-            empatadas: userW.partidasEmpatadas,
-            historialPartidas: userW.historialPartidas
-          });
-        }
-
-        if (socketNegroId) {
-          io.to(socketNegroId).emit('actualizacion_elo', {
-            nuevoElo: userB.elo,
-            cambioElo: calculo.cambioB,
-            ganadas: userB.partidasGanadas,
-            perdidas: userB.partidasPerdidas,
-            empatadas: userB.partidasEmpatadas,
-            historialPartidas: userB.historialPartidas
-          });
-        }
-      }
-    }
-    await PartidaActiva.deleteOne({ salaId });
-  } catch (err) {
-    console.error("Error al procesar abandono de Elo:", err);
-  }
-}
-
-function iniciarTemporizadorSala(salaId, io) {
-  try {
-    if (!salas[salaId] || salas[salaId].intervalId) return;
-    if (salas[salaId].tiempoBlancas === 0) return;
-
-    salas[salaId].intervalId = setInterval(async () => {
-      const sala = salas[salaId];
-      if (!sala || !sala.partidaIniciada || sala.gameOver) return;
-
-      const turnoActual = sala.game.turn();
-
-      if (turnoActual === 'w') {
-        sala.tiempoBlancas -= 1;
-        if (sala.tiempoBlancas <= 0) {
-          sala.tiempoBlancas = 0;
-          sala.gameOver = true;
-          if (sala.intervalId) {
-            clearInterval(sala.intervalId);
-            sala.intervalId = null;
-          }
-          io.to(salaId).emit('tiempo_agotado', { colorPerdedor: 'w', mensaje: '¡Tiempo agotado! Ganan las Negras por tiempo ⏱️' });
-          await finalizarPartidaYActualizarElo(salaId, io, 'b');
-          await PartidaActiva.deleteOne({ salaId });
-        }
-      } else {
-        sala.tiempoNegras -= 1;
-        if (sala.tiempoNegras <= 0) {
-          sala.tiempoNegras = 0;
-          sala.gameOver = true;
-          if (sala.intervalId) {
-            clearInterval(sala.intervalId);
-            sala.intervalId = null;
-          }
-          io.to(salaId).emit('tiempo_agotado', { colorPerdedor: 'b', mensaje: '¡Tiempo agotado! Ganan las Blancas por tiempo ⏱️' });
-          await finalizarPartidaYActualizarElo(salaId, io, 'w');
-          await PartidaActiva.deleteOne({ salaId });
-        }
-      }
-
-      io.to(salaId).emit('actualizar_tiempo', {
-        tiempoBlancas: sala.tiempoBlancas,
-        tiempoNegras: sala.tiempoNegras
-      });
-    }, 1000);
-  } catch (err) {
-    console.error("Error en temporizador de sala:", err);
-  }
-}
-
-function dispararInvitacionAmigo(socket, { usuarioOrigen, usuarioDestino, tiempo, incremento }) {
-  if (!usuarioDestino) {
-    socket.emit('notificacion', 'Nombre de usuario destino inválido.');
-    return;
-  }
-
-  const destinoClean = String(usuarioDestino).trim();
-  const salaIdNueva = `RETO_${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-  const tiempoPartida = tiempo !== undefined ? Number(tiempo) : 300;
-  const incrementoPartida = incremento !== undefined ? Number(incremento) : 2;
-
-  salas[salaIdNueva] = {
-    jugadores: [],
-    game: new Chess(),
-    partidaIniciada: false,
-    tiempoBlancas: tiempoPartida,
-    tiempoNegras: tiempoPartida,
-    tiempoBlancasOriginal: tiempoPartida,
-    incremento: incrementoPartida,
-    historialMovimientos: [],
-    intervalId: null,
-    gameOver: false
-  };
-
-  io.to(destinoClean).emit('recibir_reto_amigo', {
-    retador: usuarioOrigen,
-    sala: salaIdNueva,
-    tiempo: tiempoPartida,
-    socketIdRetador: socket.id
-  });
-
-  socket.emit('notificacion', `¡Invitación enviada con éxito a @${usuarioDestino}!`);
-}
-
 // ==========================================
 // PROTOCOLO COMPATIBLE CON APP.TSX / ONLINEMODAL
 // ==========================================
@@ -981,6 +705,9 @@ async function cerrarPartida(salaId, winner, reason, abandonaSocketId = null) {
           precision: 85,
           movimientos: sala.historialMovimientos || [],
         });
+        if (userDocW.historialPartidas.length > 30) {
+          userDocW.historialPartidas = userDocW.historialPartidas.slice(-30);
+        }
         await userDocW.save();
 
         userDocB.monedas = (userDocB.monedas ?? 200) + coinsB;
@@ -996,26 +723,15 @@ async function cerrarPartida(salaId, winner, reason, abandonaSocketId = null) {
           precision: 85,
           movimientos: sala.historialMovimientos || [],
         });
+        if (userDocB.historialPartidas.length > 30) {
+          userDocB.historialPartidas = userDocB.historialPartidas.slice(-30);
+        }
         await userDocB.save();
       }
     }
   } catch (err) {
     console.error('Error al cerrar partida:', err);
   }
-
-  const mapUser = (u) =>
-    u
-      ? {
-          id: String(u._id),
-          username: u.usuario,
-          elo: u.elo,
-          coins: u.monedas ?? 200,
-          wins: u.partidasGanadas || 0,
-          losses: u.partidasPerdidas || 0,
-          draws: u.partidasEmpatadas || 0,
-          unlockedIds: u.cosmeticosComprados || [],
-        }
-      : undefined;
 
   if (jW) {
     io.to(jW.id).emit('partida_finalizada', {
@@ -1026,7 +742,7 @@ async function cerrarPartida(salaId, winner, reason, abandonaSocketId = null) {
       coinsEarned: coinsW,
       isShortGame,
       isRankedElo: isRanked,
-      usuario: mapUser(userDocW),
+      usuario: userDocW ? formatearUsuarioAppTsx(userDocW) : undefined,
     });
   }
   if (jB) {
@@ -1038,11 +754,17 @@ async function cerrarPartida(salaId, winner, reason, abandonaSocketId = null) {
       coinsEarned: coinsB,
       isShortGame,
       isRankedElo: isRanked,
-      usuario: mapUser(userDocB),
+      usuario: userDocB ? formatearUsuarioAppTsx(userDocB) : undefined,
     });
   }
 
   await PartidaActiva.deleteOne({ salaId }).catch(() => {});
+  sala.historialMovimientos = [];
+  setTimeout(() => {
+    if (salas[salaId] && salas[salaId].gameOver) {
+      destruirSala(salaId);
+    }
+  }, 60 * 1000);
   emitirLobbyStats();
 }
 
@@ -1078,10 +800,10 @@ function emitirPartidaEncontrada(salaId, reconnected = false) {
 }
 
 io.on('connection', async (socket) => {
-  const token = socket.handshake?.auth?.token;
+ const token = socket.handshake?.auth?.token;
   let authUser = null;
   if (esObjectIdValido(token)) {
-    authUser = await User.findById(token).lean().catch(() => null);
+    authUser = await User.findById(token).select('usuario elo').lean().catch(() => null);
   }
 
   socket.data.userId = authUser ? String(authUser._id) : token || socket.id;
@@ -1116,8 +838,8 @@ io.on('connection', async (socket) => {
       const tiempo = Number(data.tiempo ?? 600);
       const incremento = Number(data.incremento ?? 0);
 
-      if (esObjectIdValido(socket.data.userId)) {
-        const fresh = await User.findById(socket.data.userId).lean().catch(() => null);
+     if (esObjectIdValido(socket.data.userId)) {
+        const fresh = await User.findById(socket.data.userId).select('usuario elo').lean().catch(() => null);
         if (fresh) {
           socket.data.username = fresh.usuario;
           socket.data.elo = fresh.elo || 1000;
@@ -1462,9 +1184,11 @@ io.on('connection', async (socket) => {
           color: j.color,
           secondsLeft: 30,
         });
-        global.temporizadoresDesconexion[socket.id] = setTimeout(async () => {
-          await cerrarPartida(salaId, j.color === 'w' ? 'b' : 'w', 'Desconexión del oponente', socket.id);
-          destruirSala(salaId);
+       global.temporizadoresDesconexion[socket.id] = setTimeout(async () => {
+          if (salas[salaId] && !salas[salaId].gameOver) {
+            await cerrarPartida(salaId, j.color === 'w' ? 'b' : 'w', 'Desconexión del oponente', socket.id);
+            destruirSala(salaId);
+          }
           delete global.temporizadoresDesconexion[socket.id];
         }, 30000);
       } else if (!sala.partidaIniciada) {
