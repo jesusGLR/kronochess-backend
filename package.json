@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "description": "Servidor multijugador y API de KronoChess con Socket.io y MongoDB Atlas",
   "main": "server.js",
-  "scripts": {
-    "start": "node server.js"
-  },
+ "scripts": {
+  "start": "node --max-old-space-size=380 server.js"
+},
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "chess.js": "^1.4.0",
