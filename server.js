@@ -1474,7 +1474,252 @@ io.on('connection', async (socket) => {
     emitirLobbyStats();
   });
 });
+// ==========================================
+// RUTAS COMPATIBLES CON APP.TSX (TIENDA, PERFIL, BOTS Y PRUEBAS)
+// ==========================================
+const BOT_REWARDS_SERVER = {
+  principiante: 50,
+  intermedio: 100,
+  avanzado: 180,
+  maestro: 300,
+};
 
+const CATALOGO_TIENDA_COMPAT = {
+  'frame:acero': { price: 0, minElo: 0 },
+  'frame:bronce': { price: 120, minElo: 0 },
+  'frame:plata': { price: 220, minElo: 0 },
+  'frame:oro': { price: 320, minElo: 1100 },
+  'frame:esmeralda': { price: 450, minElo: 1250 },
+  'frame:rubi': { price: 580, minElo: 1400 },
+  'frame:leyenda': { price: 750, minElo: 1550 },
+  'pieceSet:madera': { price: 0, minElo: 0 },
+  'pieceSet:marmol': { price: 180, minElo: 0 },
+  'pieceSet:obsidiana': { price: 280, minElo: 0 },
+  'pieceSet:cristal': { price: 400, minElo: 1150 },
+  'pieceSet:imperial': { price: 550, minElo: 1350 },
+  'trailVfx:ninguno': { price: 0, minElo: 0 },
+  'trailVfx:humo': { price: 0, minElo: 0 },
+  'trailVfx:fuego': { price: 200, minElo: 0 },
+  'trailVfx:estrellas': { price: 300, minElo: 1100 },
+  'trailVfx:neon': { price: 450, minElo: 1300 },
+  'captureVfx:cristal': { price: 0, minElo: 0 },
+  'captureVfx:fuego': { price: 200, minElo: 0 },
+  'captureVfx:rayo': { price: 320, minElo: 1100 },
+  'captureVfx:pixeles': { price: 420, minElo: 1250 },
+  'captureVfx:portal': { price: 560, minElo: 1450 },
+  'boardTheme:madera': { price: 0, minElo: 0 },
+  'boardTheme:torneo': { price: 160, minElo: 0 },
+  'boardTheme:marmol': { price: 260, minElo: 0 },
+  'boardTheme:nocturno': { price: 380, minElo: 1150 },
+  'boardTheme:real': { price: 520, minElo: 1350 },
+  'clockStyle:mecanico': { price: 0, minElo: 0 },
+  'clockStyle:digital': { price: 180, minElo: 0 },
+  'clockStyle:dorado': { price: 340, minElo: 1200 },
+  'clockStyle:cyber': { price: 480, minElo: 1400 },
+};
+
+function extraerTokenBearer(req) {
+  const auth = String(req.headers.authorization || '');
+  if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
+  return '';
+}
+
+function formatearUsuarioAppTsx(u) {
+  return {
+    id: String(u._id),
+    username: u.usuario,
+    email: u.email,
+    elo: u.elo ?? 1000,
+    coins: u.monedas ?? 200,
+    wins: u.partidasGanadas || 0,
+    losses: u.partidasPerdidas || 0,
+    draws: u.partidasEmpatadas || 0,
+    unlockedIds: Array.isArray(u.cosmeticosComprados) ? u.cosmeticosComprados : [],
+    botsVencidos: Array.isArray(u.botsVencidos) ? u.botsVencidos : [],
+    equipped: u.cosmeticosEquipados || {},
+  };
+}
+
+app.get('/api/auth/me', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) {
+      return res.status(401).json({ exito: false, mensaje: 'Sesión no válida.' });
+    }
+    const user = await User.findById(userId);
+    if (!user) return res.status(404).json({ exito: false, mensaje: 'Usuario no encontrado.' });
+    return res.status(200).json({ exito: true, usuario: formatearUsuarioAppTsx(user) });
+  } catch (err) {
+    console.error('Error en /api/auth/me:', err);
+    return res.status(500).json({ exito: false, mensaje: 'Error interno.' });
+  }
+});
+
+app.post('/api/shop/buy', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) {
+      return res.status(401).json({ exito: false, mensaje: 'Inicia sesión con una cuenta registrada para comprar.' });
+    }
+
+    const { category, itemId } = req.body || {};
+    const cat = String(category || '').trim();
+    const id = String(itemId || '').trim();
+    const itemKey = `${cat}:${id}`;
+
+    if (!cat || !id) {
+      return res.status(400).json({ exito: false, mensaje: 'Artículo inválido.' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ exito: false, mensaje: 'Usuario no encontrado.' });
+    }
+
+    if (!Array.isArray(user.cosmeticosComprados)) user.cosmeticosComprados = [];
+    if (!user.cosmeticosEquipados || typeof user.cosmeticosEquipados !== 'object') {
+      user.cosmeticosEquipados = {};
+    }
+
+    const info = CATALOGO_TIENDA_COMPAT[itemKey] || { price: 200, minElo: 0 };
+    const eloActual = user.elo ?? 1000;
+    const monedasActuales = user.monedas ?? 200;
+
+    if (!user.cosmeticosComprados.includes(itemKey) && !user.cosmeticosComprados.includes(id)) {
+      if (eloActual < info.minElo) {
+        return res.status(400).json({
+          exito: false,
+          mensaje: `Necesitas ${info.minElo} Elo para desbloquear este artículo.`,
+          usuario: formatearUsuarioAppTsx(user),
+        });
+      }
+      if (monedasActuales < info.price) {
+        return res.status(400).json({
+          exito: false,
+          mensaje: `Te faltan ${info.price - monedasActuales} monedas.`,
+          usuario: formatearUsuarioAppTsx(user),
+        });
+      }
+      user.monedas = monedasActuales - info.price;
+      user.cosmeticosComprados.push(itemKey);
+    }
+
+    user.cosmeticosEquipados[cat] = id;
+    user.markModified('cosmeticosEquipados');
+    await user.save();
+
+    return res.status(200).json({
+      exito: true,
+      mensaje: '¡Compra y equipamiento exitosos!',
+      usuario: formatearUsuarioAppTsx(user),
+    });
+  } catch (err) {
+    console.error('Error en /api/shop/buy:', err);
+    return res.status(500).json({ exito: false, mensaje: 'Error interno al procesar la compra.' });
+  }
+});
+
+app.post('/api/profile/cosmetics', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) {
+      return res.status(401).json({ exito: false, mensaje: 'Sesión inválida.' });
+    }
+    const { equipped } = req.body || {};
+    if (!equipped || typeof equipped !== 'object') {
+      return res.status(400).json({ exito: false, mensaje: 'Datos de equipamiento inválidos.' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) return res.status(404).json({ exito: false, mensaje: 'Usuario no encontrado.' });
+
+    if (!user.cosmeticosEquipados || typeof user.cosmeticosEquipados !== 'object') {
+      user.cosmeticosEquipados = {};
+    }
+    Object.assign(user.cosmeticosEquipados, equipped);
+    user.markModified('cosmeticosEquipados');
+    await user.save();
+
+    return res.status(200).json({ exito: true, usuario: formatearUsuarioAppTsx(user) });
+  } catch (err) {
+    console.error('Error en /api/profile/cosmetics:', err);
+    return res.status(500).json({ exito: false, mensaje: 'Error interno al equipar.' });
+  }
+});
+
+app.post('/api/rewards/bot-win', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) {
+      return res.status(401).json({ exito: false, mensaje: 'Sesión inválida.' });
+    }
+    const diff = String(req.body?.difficulty || '').trim();
+    const reward = BOT_REWARDS_SERVER[diff];
+    if (!reward) {
+      return res.status(400).json({ exito: false, mensaje: 'Dificultad inválida.' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) return res.status(404).json({ exito: false, mensaje: 'Usuario no encontrado.' });
+
+    const vencidos = Array.isArray(user.botsVencidos) ? user.botsVencidos : [];
+    if (vencidos.includes(diff)) {
+      return res.status(200).json({
+        exito: true,
+        alreadyClaimed: true,
+        coinsEarned: 0,
+        usuario: formatearUsuarioAppTsx(user),
+      });
+    }
+
+    user.botsVencidos = [...vencidos, diff];
+    user.monedas = (user.monedas ?? 200) + reward;
+    await user.save();
+
+    return res.status(200).json({
+      exito: true,
+      alreadyClaimed: false,
+      coinsEarned: reward,
+      usuario: formatearUsuarioAppTsx(user),
+    });
+  } catch (err) {
+    console.error('Error en /api/rewards/bot-win:', err);
+    return res.status(500).json({ exito: false, mensaje: 'Error interno en recompensa de bot.' });
+  }
+});
+
+app.post('/api/profile/test-coins', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) return res.status(401).json({ exito: false });
+    const user = await User.findById(userId);
+    if (!user || String(user.usuario || '').trim().toLowerCase() !== 'jugador1') {
+      return res.status(403).json({ exito: false, mensaje: 'Solo disponible para jugador1.' });
+    }
+    user.monedas = (user.monedas ?? 200) + 500;
+    await user.save();
+    return res.status(200).json({ exito: true, usuario: formatearUsuarioAppTsx(user) });
+  } catch (err) {
+    return res.status(500).json({ exito: false });
+  }
+});
+
+app.post('/api/profile/test-elo', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) return res.status(401).json({ exito: false });
+    const user = await User.findById(userId);
+    if (!user || String(user.usuario || '').trim().toLowerCase() !== 'jugador1') {
+      return res.status(403).json({ exito: false, mensaje: 'Solo disponible para jugador1.' });
+    }
+    const delta = Number(req.body?.delta || 250);
+    user.elo = Math.min(3000, (user.elo ?? 1000) + delta);
+    await user.save();
+    return res.status(200).json({ exito: true, usuario: formatearUsuarioAppTsx(user) });
+  } catch (err) {
+    return res.status(500).json({ exito: false });
+  }
+});
 // ==========================================
 // ASISTENTE IA GRATUITO (GEMINI API + ANTI-SPAM)
 // ==========================================
