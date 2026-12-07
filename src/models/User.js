@@ -9,7 +9,7 @@ const movimientoSchema = new mongoose.Schema({
   eval: { type: Number, default: 0.0 },
   quality: {
     type: String,
-    enum: ['excelente', 'buena', 'good', 'brillante', 'error', 'inexactitud', 'proeza', 'normal']
+    default: 'Sólida'
   },
   explicacion: { type: String, default: '' },
   bestMove: { type: String, default: '' }
@@ -29,7 +29,7 @@ const userSchema = new mongoose.Schema({
   email: { type: String, required: true, unique: true },
   password: { type: String, required: true },
   pais: { type: String, default: 'México' },
-  elo: { type: Number, default: 1200 },
+  elo: { type: Number, default: 1000 },
   avatar: { type: String, default: 'https://api.dicebear.com/7.x/bottts/png?seed=King' },
   partidasJugadas: { type: Number, default: 0 },
   partidasGanadas: { type: Number, default: 0 },
@@ -39,22 +39,31 @@ const userSchema = new mongoose.Schema({
   ultimaFechaRetoCompletado: { type: Date, default: null },
   retoCumplidoHoy: { type: Boolean, default: false },
   amigos: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
-  historialPartidas: [historialPartidaSchema], // 🟢 Historial de partidas guardadas con análisis de jugadas
+  historialPartidas: [historialPartidaSchema],
 
   // ==========================================
-  // 🌟 NUEVOS CAMPOS PARA COSMÉTICOS Y TIENDA
+  // TIENDA, COSMÉTICOS Y PROGRESO DE BOTS
   // ==========================================
-  monedas: { type: Number, default: 500 }, // Saldo inicial de monedas Krono
+  monedas: { type: Number, default: 200 },
+  botsVencidos: { type: [String], default: [] },
   cosmeticosComprados: { 
     type: [String], 
-    default: ['acero', 'madera', 'humo', 'cristal', 'marmol', '« El Estratega »', 'banner-magma', 'mecanico'] 
+    default: [
+      'frame:acero',
+      'pieceSet:madera',
+      'trailVfx:ninguno',
+      'trailVfx:humo',
+      'captureVfx:cristal',
+      'boardTheme:madera',
+      'clockStyle:mecanico'
+    ] 
   },
   cosmeticosEquipados: {
     frame: { type: String, default: 'acero' },
     pieceSet: { type: String, default: 'madera' },
     trailVfx: { type: String, default: 'humo' },
     captureVfx: { type: String, default: 'cristal' },
-    boardTheme: { type: String, default: 'marmol' },
+    boardTheme: { type: String, default: 'madera' },
     reactiveBoard: { type: Boolean, default: true },
     title: { type: String, default: '« El Estratega »' },
     banner: { type: String, default: 'banner-magma' },
