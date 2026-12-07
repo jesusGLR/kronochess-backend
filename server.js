@@ -1537,6 +1537,17 @@ function formatearUsuarioAppTsx(u) {
     unlockedIds: Array.isArray(u.cosmeticosComprados) ? u.cosmeticosComprados : [],
     botsVencidos: Array.isArray(u.botsVencidos) ? u.botsVencidos : [],
     equipped: u.cosmeticosEquipados || {},
+    historialPartidas: Array.isArray(u.historialPartidas) ? u.historialPartidas : [],
+    history: Array.isArray(u.historialPartidas)
+  ? u.historialPartidas.map((h, idx) => ({
+      id: String(h.id || idx),
+      date: h.fecha || new Date().toISOString(),
+      opponent: h.oponente || 'Rival',
+      result: h.resultado || '1/2-1/2',
+      eloChange: 0,
+      movesCount: Array.isArray(h.movimientos) ? h.movimientos.length : 0,
+    }))
+  : [],
   };
 }
 
