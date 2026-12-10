@@ -4,6 +4,7 @@ const http = require('http');
 const { Server } = require('socket.io');
 const cors = require('cors');
 const mongoose = require('mongoose');
+const nodemailer = require('nodemailer');
 const { Chess } = require('chess.js');
 const User = require('./src/models/User');
 const PartidaActiva = require('./src/models/PartidaActiva');
@@ -19,6 +20,17 @@ const io = new Server(server, {
     origin: '*',
     methods: ['GET', 'POST']
   }
+});
+
+// ==========================================
+// TRANSPORTE DE CORREO (NODEMAILER)
+// ==========================================
+const mailTransporter = nodemailer.createTransport({
+  service: 'gmail',
+  auth: {
+    user: process.env.EMAIL_USER,
+    pass: process.env.EMAIL_PASS,
+  },
 });
 
 // ==========================================
@@ -403,6 +415,131 @@ app.post('/api/login', async (req, res) => {
   } catch (error) {
     console.error("Error en login:", error);
     return res.status(500).json({ exito: false, mensaje: 'Error interno en el servidor al iniciar sesión.' });
+  }
+});
+
+// ==========================================
+// RECUPERACIÓN DE CONTRASEÑA CON CÓDIGO OTP
+// ==========================================
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const email = req.body?.email ? String(req.body.email).trim().toLowerCase() : '';
+    const isEn = req.body?.lang === 'en';
+
+    if (!email || !esEmailValido(email)) {
+      return res.status(400).json({
+        exito: false,
+        mensaje: isEn ? 'Please enter a valid email address.' : 'Por favor ingresa un correo electrónico válido.',
+      });
+    }
+
+    if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+      return res.status(503).json({
+        exito: false,
+        mensaje: isEn
+          ? 'Email service is not configured on the server.'
+          : 'El servicio de correo aún no está configurado en el servidor.',
+      });
+    }
+
+    const user = await User.findOne({ email });
+    if (!user) {
+      return res.status(404).json({
+        exito: false,
+        mensaje: isEn
+          ? 'No account was found with that email.'
+          : 'No se encontró ninguna cuenta con ese correo.',
+      });
+    }
+
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    user.resetPasswordCode = code;
+    user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000);
+    await user.save();
+
+    await mailTransporter.sendMail({
+      from: `"Krono Chess" <${process.env.EMAIL_USER}>`,
+      to: user.email,
+      subject: isEn
+        ? 'Krono Chess - Password Recovery Code'
+        : 'Krono Chess - Código de recuperación de contraseña',
+      html: `
+        <div style="font-family: Arial, sans-serif; background: #0f131d; color: #f1f5f9; padding: 24px; border-radius: 12px; max-width: 480px;">
+          <h2 style="color: #fbbf24; margin-top: 0;">Krono Chess</h2>
+          <p>${isEn ? `Hello <b>${user.usuario}</b>, your 6-digit recovery code is:` : `Hola <b>${user.usuario}</b>, tu código de recuperación de 6 dígitos es:`}</p>
+          <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #22d3ee; background: #1e293b; padding: 12px 20px; border-radius: 8px; display: inline-block; margin: 8px 0;">
+            ${code}
+          </div>
+          <p style="font-size: 12px; color: #94a3b8; margin-top: 16px;">
+            ${isEn ? 'This code expires in 15 minutes.' : 'Este código expira en 15 minutos.'}
+          </p>
+        </div>
+      `,
+    });
+
+    return res.status(200).json({
+      exito: true,
+      mensaje: isEn
+        ? 'A 6-digit code was sent to your email.'
+        : 'Se envió un código de 6 dígitos a tu correo.',
+    });
+  } catch (error) {
+    console.error('Error en /api/auth/forgot-password:', error);
+    return res.status(500).json({
+      exito: false,
+      mensaje: 'Error al enviar el correo de recuperación.',
+    });
+  }
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const email = req.body?.email ? String(req.body.email).trim().toLowerCase() : '';
+    const code = req.body?.code ? String(req.body.code).trim() : '';
+    const newPassword = req.body?.newPassword ? String(req.body.newPassword).trim() : '';
+    const isEn = req.body?.lang === 'en';
+
+    if (!email || !code || newPassword.length < 6) {
+      return res.status(400).json({
+        exito: false,
+        mensaje: isEn
+          ? 'Please enter the 6-digit code and a password of at least 6 characters.'
+          : 'Ingresa el código de 6 dígitos y una contraseña de al menos 6 caracteres.',
+      });
+    }
+
+    const user = await User.findOne({
+      email,
+      resetPasswordCode: code,
+      resetPasswordExpires: { $gt: new Date() },
+    });
+
+    if (!user) {
+      return res.status(400).json({
+        exito: false,
+        mensaje: isEn
+          ? 'The code is invalid or has expired.'
+          : 'El código es inválido o ha expirado.',
+      });
+    }
+
+    user.password = newPassword;
+    user.resetPasswordCode = null;
+    user.resetPasswordExpires = null;
+    await user.save();
+
+    return res.status(200).json({
+      exito: true,
+      mensaje: isEn
+        ? 'Password updated successfully.'
+        : 'Contraseña actualizada correctamente.',
+    });
+  } catch (error) {
+    console.error('Error en /api/auth/reset-password:', error);
+    return res.status(500).json({
+      exito: false,
+      mensaje: 'Error interno al restablecer la contraseña.',
+    });
   }
 });
 
@@ -800,7 +937,7 @@ function emitirPartidaEncontrada(salaId, reconnected = false) {
 }
 
 io.on('connection', async (socket) => {
- const token = socket.handshake?.auth?.token;
+  const token = socket.handshake?.auth?.token;
   let authUser = null;
   if (esObjectIdValido(token)) {
     authUser = await User.findById(token).select('usuario elo').lean().catch(() => null);
@@ -838,7 +975,7 @@ io.on('connection', async (socket) => {
       const tiempo = Number(data.tiempo ?? 600);
       const incremento = Number(data.incremento ?? 0);
 
-     if (esObjectIdValido(socket.data.userId)) {
+      if (esObjectIdValido(socket.data.userId)) {
         const fresh = await User.findById(socket.data.userId).select('usuario elo').lean().catch(() => null);
         if (fresh) {
           socket.data.username = fresh.usuario;
@@ -1184,7 +1321,7 @@ io.on('connection', async (socket) => {
           color: j.color,
           secondsLeft: 30,
         });
-       global.temporizadoresDesconexion[socket.id] = setTimeout(async () => {
+        global.temporizadoresDesconexion[socket.id] = setTimeout(async () => {
           if (salas[salaId] && !salas[salaId].gameOver) {
             await cerrarPartida(salaId, j.color === 'w' ? 'b' : 'w', 'Desconexión del oponente', socket.id);
             destruirSala(salaId);
@@ -1263,15 +1400,15 @@ function formatearUsuarioAppTsx(u) {
     equipped: u.cosmeticosEquipados || {},
     historialPartidas: Array.isArray(u.historialPartidas) ? u.historialPartidas : [],
     history: Array.isArray(u.historialPartidas)
-  ? u.historialPartidas.map((h, idx) => ({
-      id: String(h.id || idx),
-      date: h.fecha || new Date().toISOString(),
-      opponent: h.oponente || 'Rival',
-      result: h.resultado || '1/2-1/2',
-      eloChange: 0,
-      movesCount: Array.isArray(h.movimientos) ? h.movimientos.length : 0,
-    }))
-  : [],
+      ? u.historialPartidas.map((h, idx) => ({
+          id: String(h.id || idx),
+          date: h.fecha || new Date().toISOString(),
+          opponent: h.oponente || 'Rival',
+          result: h.resultado || '1/2-1/2',
+          eloChange: 0,
+          movesCount: Array.isArray(h.movimientos) ? h.movimientos.length : 0,
+        }))
+      : [],
   };
 }
 
@@ -1455,6 +1592,7 @@ app.post('/api/profile/test-elo', async (req, res) => {
     return res.status(500).json({ exito: false });
   }
 });
+
 // ==========================================
 // ASISTENTE IA GRATUITO (GEMINI API + ANTI-SPAM)
 // ==========================================
