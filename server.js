@@ -25,6 +25,7 @@ const io = new Server(server, {
 // ==========================================
 // TRANSPORTE DE CORREO (NODEMAILER)
 // ==========================================
+ // 1. Reemplaza la configuración de mailTransporter en server.js:
 const mailTransporter = nodemailer.createTransport({
   host: 'smtp.gmail.com',
   port: 587,
@@ -488,20 +489,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
         ? 'A 6-digit code was sent to your email.'
         : 'Se envió un código de 6 dígitos a tu correo.',
     });
- // 1. Reemplaza la configuración de mailTransporter en server.js:
-const mailTransporter = nodemailer.createTransport({
-  host: 'smtp.gmail.com',
-  port: 587,
-  secure: false, // false para puerto 587 (STARTTLS)
-  requireTLS: true,
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-  connectionTimeout: 10000,
-  greetingTimeout: 10000,
-  socketTimeout: 10000,
-});
+
 
 // 2. Reemplaza el bloque catch dentro de app.post('/api/auth/forgot-password', ...):
   } catch (error) {
