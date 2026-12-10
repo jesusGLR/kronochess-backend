@@ -27,8 +27,9 @@ const io = new Server(server, {
 // ==========================================
 const mailTransporter = nodemailer.createTransport({
   host: 'smtp.gmail.com',
-  port: 465,
-  secure: true,
+  port: 587,
+  secure: false, // false para puerto 587 (STARTTLS)
+  requireTLS: true,
   auth: {
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS,
@@ -37,7 +38,6 @@ const mailTransporter = nodemailer.createTransport({
   greetingTimeout: 10000,
   socketTimeout: 10000,
 });
-
 // ==========================================
 // CONEXIÓN A LA BASE DE DATOS MONGODB
 // ==========================================
@@ -488,11 +488,32 @@ app.post('/api/auth/forgot-password', async (req, res) => {
         ? 'A 6-digit code was sent to your email.'
         : 'Se envió un código de 6 dígitos a tu correo.',
     });
+ // 1. Reemplaza la configuración de mailTransporter en server.js:
+const mailTransporter = nodemailer.createTransport({
+  host: 'smtp.gmail.com',
+  port: 587,
+  secure: false, // false para puerto 587 (STARTTLS)
+  requireTLS: true,
+  auth: {
+    user: process.env.EMAIL_USER,
+    pass: process.env.EMAIL_PASS,
+  },
+  connectionTimeout: 10000,
+  greetingTimeout: 10000,
+  socketTimeout: 10000,
+});
+
+// 2. Reemplaza el bloque catch dentro de app.post('/api/auth/forgot-password', ...):
   } catch (error) {
     console.error('Error en /api/auth/forgot-password:', error);
+    const detalle = error?.responseCode === 535 || error?.code === 'EAUTH'
+      ? 'Credenciales de Gmail inválidas (usa una Contraseña de Aplicación de 16 letras en EMAIL_PASS).'
+      : error?.code === 'ETIMEDOUT' || error?.code === 'ECONNECTION'
+        ? 'Render bloqueó o agotó el tiempo de conexión SMTP con Gmail.'
+        : (error?.message || 'Error desconocido de SMTP.');
     return res.status(500).json({
       exito: false,
-      mensaje: 'Error al enviar el correo de recuperación.',
+      mensaje: `Error al enviar correo: ${detalle}`,
     });
   }
 });
