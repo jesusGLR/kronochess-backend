@@ -52,6 +52,11 @@ const userSchema = new mongoose.Schema({
   // ==========================================
   monedas: { type: Number, default: 200 },
   botsVencidos: { type: [String], default: [] },
+  // ==========================================
+  // COFRE DE ANUNCIOS RECOMPENSADOS (5 DIARIOS)
+  // ==========================================
+  anunciosVistosHoy: { type: Number, default: 0 },
+  fechaUltimoAnuncio: { type: String, default: '' }, // Formato YYYY-MM-DD (Hora México)
   cosmeticosComprados: { 
     type: [String], 
     default: [
