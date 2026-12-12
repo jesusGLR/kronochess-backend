@@ -42,6 +42,12 @@ const userSchema = new mongoose.Schema({
   historialPartidas: [historialPartidaSchema],
 
   // ==========================================
+  // RECUPERACIÓN DE CONTRASEÑA (OTP)
+  // ==========================================
+  resetPasswordCode: { type: String, default: null },
+  resetPasswordExpires: { type: Date, default: null },
+
+  // ==========================================
   // TIENDA, COSMÉTICOS Y PROGRESO DE BOTS
   // ==========================================
   monedas: { type: Number, default: 200 },
