@@ -1400,6 +1400,8 @@ function formatearUsuarioAppTsx(u) {
     botsVencidos: Array.isArray(u.botsVencidos) ? u.botsVencidos : [],
     equipped: u.cosmeticosEquipados || {},
     historialPartidas: Array.isArray(u.historialPartidas) ? u.historialPartidas : [],
+    anunciosVistosHoy: u.fechaUltimoAnuncio === obtenerFechaHoyMexico() ? (u.anunciosVistosHoy || 0) : 0,
+    fechaUltimoAnuncio: u.fechaUltimoAnuncio || '',
     history: Array.isArray(u.historialPartidas)
       ? u.historialPartidas.map((h, idx) => ({
           id: String(h.id || idx),
@@ -1558,6 +1560,68 @@ app.post('/api/rewards/bot-win', async (req, res) => {
   } catch (err) {
     console.error('Error en /api/rewards/bot-win:', err);
     return res.status(500).json({ exito: false, mensaje: 'Error interno en recompensa de bot.' });
+  }
+});
+function obtenerFechaHoyMexico() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date()); // Devuelve "YYYY-MM-DD"
+}
+
+app.post('/api/rewards/watch-ad', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) {
+      return res.status(401).json({ exito: false, mensaje: 'Inicia sesión para reclamar recompensas.' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ exito: false, mensaje: 'Usuario no encontrado.' });
+    }
+
+    const hoy = obtenerFechaHoyMexico();
+    const LIMITE_DIARIO = 5;
+
+    // Reiniciar contador si es un nuevo día
+    if (user.fechaUltimoAnuncio !== hoy) {
+      user.anunciosVistosHoy = 0;
+      user.fechaUltimoAnuncio = hoy;
+    }
+
+    if (user.anunciosVistosHoy >= LIMITE_DIARIO) {
+      return res.status(400).json({
+        exito: false,
+        mensaje: 'Ya abriste tus 5 cofres de anuncios hoy. ¡Vuelve mañana!',
+        anunciosVistosHoy: user.anunciosVistosHoy,
+        limiteDiario: LIMITE_DIARIO,
+      });
+    }
+
+    user.anunciosVistosHoy += 1;
+    const esCofreFinal = user.anunciosVistosHoy === LIMITE_DIARIO;
+    const coinsEarned = esCofreFinal ? 35 : 10;
+
+    user.monedas = (user.monedas ?? 200) + coinsEarned;
+    await user.save();
+
+    return res.status(200).json({
+      exito: true,
+      mensaje: esCofreFinal
+        ? `¡Cofre Dorado abierto! Ganaste +${coinsEarned} monedas.`
+        : `¡Anuncio completado! Ganaste +${coinsEarned} monedas.`,
+      coinsEarned,
+      anunciosVistosHoy: user.anunciosVistosHoy,
+      limiteDiario: LIMITE_DIARIO,
+      esCofreFinal,
+      usuario: formatearUsuarioAppTsx(user),
+    });
+  } catch (err) {
+    console.error('Error en /api/rewards/watch-ad:', err);
+    return res.status(500).json({ exito: false, mensaje: 'Error interno al acreditar recompensa.' });
   }
 });
 
