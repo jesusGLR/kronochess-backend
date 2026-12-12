@@ -4,7 +4,6 @@ const http = require('http');
 const { Server } = require('socket.io');
 const cors = require('cors');
 const mongoose = require('mongoose');
-const nodemailer = require('nodemailer');
 const { Chess } = require('chess.js');
 const User = require('./src/models/User');
 const PartidaActiva = require('./src/models/PartidaActiva');
@@ -22,23 +21,6 @@ const io = new Server(server, {
   }
 });
 
-// ==========================================
-// TRANSPORTE DE CORREO (NODEMAILER)
-// ==========================================
- // 1. Reemplaza la configuración de mailTransporter en server.js:
-const mailTransporter = nodemailer.createTransport({
-  host: 'smtp.gmail.com',
-  port: 587,
-  secure: false, // false para puerto 587 (STARTTLS)
-  requireTLS: true,
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-  connectionTimeout: 10000,
-  greetingTimeout: 10000,
-  socketTimeout: 10000,
-});
 // ==========================================
 // CONEXIÓN A LA BASE DE DATOS MONGODB
 // ==========================================
@@ -425,7 +407,7 @@ app.post('/api/login', async (req, res) => {
 });
 
 // ==========================================
-// RECUPERACIÓN DE CONTRASEÑA CON CÓDIGO OTP
+// RECUPERACIÓN DE CONTRASEÑA CON CÓDIGO OTP (BREVO API)
 // ==========================================
 app.post('/api/auth/forgot-password', async (req, res) => {
   try {
@@ -439,7 +421,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       });
     }
 
-    if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+    if (!process.env.EMAIL_USER || !process.env.BREVO_API_KEY) {
       return res.status(503).json({
         exito: false,
         mensaje: isEn
@@ -463,25 +445,38 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000);
     await user.save();
 
-    await mailTransporter.sendMail({
-      from: `"Krono Chess" <${process.env.EMAIL_USER}>`,
-      to: user.email,
-      subject: isEn
-        ? 'Krono Chess - Password Recovery Code'
-        : 'Krono Chess - Código de recuperación de contraseña',
-      html: `
-        <div style="font-family: Arial, sans-serif; background: #0f131d; color: #f1f5f9; padding: 24px; border-radius: 12px; max-width: 480px;">
-          <h2 style="color: #fbbf24; margin-top: 0;">Krono Chess</h2>
-          <p>${isEn ? `Hello <b>${user.usuario}</b>, your 6-digit recovery code is:` : `Hola <b>${user.usuario}</b>, tu código de recuperación de 6 dígitos es:`}</p>
-          <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #22d3ee; background: #1e293b; padding: 12px 20px; border-radius: 8px; display: inline-block; margin: 8px 0;">
-            ${code}
+    const brevoRes = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'accept': 'application/json',
+        'api-key': process.env.BREVO_API_KEY,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: 'Krono Chess', email: process.env.EMAIL_USER },
+        to: [{ email: user.email, name: user.usuario }],
+        subject: isEn
+          ? 'Krono Chess - Password Recovery Code'
+          : 'Krono Chess - Código de recuperación de contraseña',
+        htmlContent: `
+          <div style="font-family: Arial, sans-serif; background: #0f131d; color: #f1f5f9; padding: 24px; border-radius: 12px; max-width: 480px;">
+            <h2 style="color: #fbbf24; margin-top: 0;">Krono Chess</h2>
+            <p>${isEn ? `Hello <b>${user.usuario}</b>, your 6-digit recovery code is:` : `Hola <b>${user.usuario}</b>, tu código de recuperación de 6 dígitos es:`}</p>
+            <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #22d3ee; background: #1e293b; padding: 12px 20px; border-radius: 8px; display: inline-block; margin: 8px 0;">
+              ${code}
+            </div>
+            <p style="font-size: 12px; color: #94a3b8; margin-top: 16px;">
+              ${isEn ? 'This code expires in 15 minutes.' : 'Este código expira en 15 minutos.'}
+            </p>
           </div>
-          <p style="font-size: 12px; color: #94a3b8; margin-top: 16px;">
-            ${isEn ? 'This code expires in 15 minutes.' : 'Este código expira en 15 minutos.'}
-          </p>
-        </div>
-      `,
+        `,
+      }),
     });
+
+    if (!brevoRes.ok) {
+      const errData = await brevoRes.json().catch(() => ({}));
+      throw new Error(errData?.message || `Error HTTP ${brevoRes.status} en Brevo`);
+    }
 
     return res.status(200).json({
       exito: true,
@@ -489,19 +484,11 @@ app.post('/api/auth/forgot-password', async (req, res) => {
         ? 'A 6-digit code was sent to your email.'
         : 'Se envió un código de 6 dígitos a tu correo.',
     });
-
-
-// 2. Reemplaza el bloque catch dentro de app.post('/api/auth/forgot-password', ...):
   } catch (error) {
     console.error('Error en /api/auth/forgot-password:', error);
-    const detalle = error?.responseCode === 535 || error?.code === 'EAUTH'
-      ? 'Credenciales de Gmail inválidas (usa una Contraseña de Aplicación de 16 letras en EMAIL_PASS).'
-      : error?.code === 'ETIMEDOUT' || error?.code === 'ECONNECTION'
-        ? 'Render bloqueó o agotó el tiempo de conexión SMTP con Gmail.'
-        : (error?.message || 'Error desconocido de SMTP.');
     return res.status(500).json({
       exito: false,
-      mensaje: `Error al enviar correo: ${detalle}`,
+      mensaje: `Error al enviar correo: ${error?.message || 'Error desconocido en Brevo.'}`,
     });
   }
 });
@@ -691,8 +678,6 @@ app.post('/api/amigos/lista', async (req, res) => {
 // ==========================================
 const salas = {};
 
-
-
 function destruirSala(salaId) {
   if (salas[salaId]) {
     if (salas[salaId].intervalId) {
@@ -757,6 +742,7 @@ function generarRetoAutomatico(dia) {
     recompensaElo: retoSeleccionado.recompensa
   };
 }
+
 // ==========================================
 // PROTOCOLO COMPATIBLE CON APP.TSX / ONLINEMODAL
 // ==========================================
@@ -1349,6 +1335,7 @@ io.on('connection', async (socket) => {
     emitirLobbyStats();
   });
 });
+
 // ==========================================
 // RUTAS COMPATIBLES CON APP.TSX (TIENDA, PERFIL, BOTS Y PRUEBAS)
 // ==========================================
