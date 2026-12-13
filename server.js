@@ -56,6 +56,7 @@ const esEmailValido = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 const esObjectIdValido = (id) => Boolean(id && mongoose.Types.ObjectId.isValid(String(id)));
 const escaparRegex = (texto = '') => String(texto).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const regexExactoInsensible = (texto = '') => new RegExp(`^${escaparRegex(String(texto).trim())}$`, 'i');
+const limpiarEmblema = (val) => (typeof val === 'string' && val.trim() ? val.trim().slice(0, 8) : null);
 
 const PAQUETES_MONEDAS = {
   pack_250: { id: 'pack_250', monedas: 250, etiqueta: '250 Monedas' },
@@ -914,6 +915,7 @@ function emitirPartidaEncontrada(salaId, reconnected = false) {
     elo: j.elo || 1000,
     color: j.color,
     frame: j.frame || 'acero',
+    emblem: j.emblem || null,
     pieceSet: j.pieceSet || 'madera',
     trailVfx: j.trailVfx || 'humo',
     captureVfx: j.captureVfx || 'cristal',
@@ -1009,6 +1011,7 @@ io.on('connection', async (socket) => {
               elo: opp.elo,
               color: 'w',
               frame: opp.frame || 'acero',
+              emblem: opp.emblem || null,
               pieceSet: opp.pieceSet || 'madera',
               trailVfx: opp.trailVfx || 'humo',
               captureVfx: opp.captureVfx || 'cristal',
@@ -1021,6 +1024,7 @@ io.on('connection', async (socket) => {
               elo: socket.data.elo,
               color: 'b',
               frame: data.frame || 'acero',
+              emblem: limpiarEmblema(data.emblem),
               pieceSet: data.pieceSet || 'madera',
               trailVfx: data.trailVfx || 'humo',
               captureVfx: data.captureVfx || 'cristal',
@@ -1054,6 +1058,7 @@ io.on('connection', async (socket) => {
           tiempo,
           incremento,
           frame: data.frame || 'acero',
+          emblem: limpiarEmblema(data.emblem),
           pieceSet: data.pieceSet || 'madera',
           trailVfx: data.trailVfx || 'humo',
           captureVfx: data.captureVfx || 'cristal',
@@ -1088,6 +1093,7 @@ io.on('connection', async (socket) => {
           elo: socket.data.elo,
           color: 'w',
           frame: data.frame || 'acero',
+          emblem: limpiarEmblema(data.emblem),
           pieceSet: data.pieceSet || 'madera',
           trailVfx: data.trailVfx || 'humo',
           captureVfx: data.captureVfx || 'cristal',
@@ -1134,6 +1140,7 @@ io.on('connection', async (socket) => {
       elo: socket.data.elo,
       color: 'b',
       frame: data.frame || 'acero',
+      emblem: limpiarEmblema(data.emblem),
       pieceSet: data.pieceSet || 'madera',
       trailVfx: data.trailVfx || 'humo',
       captureVfx: data.captureVfx || 'cristal',
@@ -1153,6 +1160,9 @@ io.on('connection', async (socket) => {
     const j = sala.jugadores.find((p) => p.id === socket.id);
     if (!j) return;
     if (data.frame) j.frame = data.frame;
+    if (Object.prototype.hasOwnProperty.call(data, 'emblem')) {
+      j.emblem = limpiarEmblema(data.emblem);
+    }
     if (data.pieceSet) j.pieceSet = data.pieceSet;
     if (data.trailVfx) j.trailVfx = data.trailVfx;
     if (data.captureVfx) j.captureVfx = data.captureVfx;
@@ -1160,6 +1170,7 @@ io.on('connection', async (socket) => {
     socket.to(data.sala).emit('cosmeticos_oponente_actualizados', {
       color: j.color,
       frame: j.frame,
+      emblem: j.emblem,
       pieceSet: j.pieceSet,
       trailVfx: j.trailVfx,
       captureVfx: j.captureVfx,
@@ -1209,6 +1220,7 @@ io.on('connection', async (socket) => {
         captureVfx: data.captureVfx || jugador.captureVfx,
         pieceSet: data.pieceSet || jugador.pieceSet,
         frame: data.frame || jugador.frame,
+        emblem: Object.prototype.hasOwnProperty.call(data, 'emblem') ? limpiarEmblema(data.emblem) : jugador.emblem,
         tiempoBlancas: sala.tiempoBlancas,
         tiempoNegras: sala.tiempoNegras,
         clearPendingDraw: true,
@@ -1562,6 +1574,7 @@ app.post('/api/rewards/bot-win', async (req, res) => {
     return res.status(500).json({ exito: false, mensaje: 'Error interno en recompensa de bot.' });
   }
 });
+
 function obtenerFechaHoyMexico() {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Mexico_City',
