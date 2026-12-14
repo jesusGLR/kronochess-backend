@@ -45,7 +45,8 @@ app.get('/health', (req, res) => {
   res.status(200).json({
     ok: true,
     mongoConectado: mongoose.connection.readyState === 1,
-    baseDeDatos: mongoose.connection.name
+    baseDeDatos: mongoose.connection.name,
+    catalogoItems: Object.keys(CATALOGO_TIENDA_COMPAT).length,
   });
 });
 
@@ -867,8 +868,8 @@ async function cerrarPartida(salaId, winner, reason, abandonaSocketId = null) {
           eloDeltaB = calc.cambioB;
           userDocW.elo = calc.nuevoEloA;
           userDocB.elo = calc.nuevoEloB;
-          coinsW = winner === 'w' ? 30 : winner === 'draw' ? 15 : abandonaSocketId === jW.id ? 0 : 5;
-          coinsB = winner === 'b' ? 30 : winner === 'draw' ? 15 : abandonaSocketId === jB.id ? 0 : 5;
+          coinsW = winner === 'w' ? 30 : winner === 'draw' ? 15 : abandonaSocketId === jW.id ? 0 : 10;
+          coinsB = winner === 'b' ? 30 : winner === 'draw' ? 15 : abandonaSocketId === jB.id ? 0 : 10;
         }
 
         userDocW.monedas = (userDocW.monedas ?? 200) + coinsW;
@@ -1395,43 +1396,92 @@ io.on('connection', async (socket) => {
 const BOT_REWARDS_SERVER = {
   principiante: 50,
   intermedio: 100,
-  avanzado: 180,
+  avanzado: 200,
   maestro: 300,
 };
 
+// Catálogo base sincronizado con gameData.ts (se actualiza automáticamente si configuras FRONTEND_GAMEDATA_URL)
 const CATALOGO_TIENDA_COMPAT = {
+  // Marcos
   'frame:acero': { price: 0, minElo: 0 },
-  'frame:bronce': { price: 120, minElo: 0 },
-  'frame:plata': { price: 220, minElo: 0 },
-  'frame:oro': { price: 320, minElo: 1100 },
-  'frame:esmeralda': { price: 450, minElo: 1250 },
-  'frame:rubi': { price: 580, minElo: 1400 },
-  'frame:leyenda': { price: 750, minElo: 1550 },
+  'frame:caballero': { price: 200, minElo: 0 },
+  'frame:hielo': { price: 350, minElo: 0 },
+  'frame:fuego': { price: 450, minElo: 1100 },
+  'frame:rayo': { price: 650, minElo: 1250 },
+  'frame:cyberpunk': { price: 800, minElo: 1350 },
+  'frame:realeza': { price: 1000, minElo: 1450 },
+  'frame:leyenda': { price: 1300, minElo: 1650 },
+  // Piezas
   'pieceSet:madera': { price: 0, minElo: 0 },
-  'pieceSet:marmol': { price: 180, minElo: 0 },
-  'pieceSet:obsidiana': { price: 280, minElo: 0 },
-  'pieceSet:cristal': { price: 400, minElo: 1150 },
-  'pieceSet:imperial': { price: 550, minElo: 1350 },
+  'pieceSet:clasico': { price: 150, minElo: 0 },
+  'pieceSet:medieval': { price: 300, minElo: 0 },
+  'pieceSet:cristal': { price: 500, minElo: 1150 },
+  'pieceSet:neon': { price: 750, minElo: 1300 },
+  'pieceSet:real': { price: 950, minElo: 1450 },
+  // Estelas
   'trailVfx:ninguno': { price: 0, minElo: 0 },
   'trailVfx:humo': { price: 0, minElo: 0 },
-  'trailVfx:fuego': { price: 200, minElo: 0 },
-  'trailVfx:estrellas': { price: 300, minElo: 1100 },
-  'trailVfx:neon': { price: 450, minElo: 1300 },
+  'trailVfx:estrellas': { price: 200, minElo: 0 },
+  'trailVfx:fuego': { price: 450, minElo: 1100 },
+  'trailVfx:neon': { price: 750, minElo: 1300 },
+  // Capturas
   'captureVfx:cristal': { price: 0, minElo: 0 },
-  'captureVfx:fuego': { price: 200, minElo: 0 },
-  'captureVfx:rayo': { price: 320, minElo: 1100 },
-  'captureVfx:pixeles': { price: 420, minElo: 1250 },
-  'captureVfx:portal': { price: 560, minElo: 1450 },
+  'captureVfx:pixeles': { price: 250, minElo: 0 },
+  'captureVfx:fuego': { price: 350, minElo: 0 },
+  'captureVfx:rayo': { price: 600, minElo: 1200 },
+  'captureVfx:portal': { price: 800, minElo: 1300 },
+  // Tableros
   'boardTheme:madera': { price: 0, minElo: 0 },
-  'boardTheme:torneo': { price: 160, minElo: 0 },
-  'boardTheme:marmol': { price: 260, minElo: 0 },
-  'boardTheme:nocturno': { price: 380, minElo: 1150 },
-  'boardTheme:real': { price: 520, minElo: 1350 },
+  'boardTheme:marmol': { price: 500, minElo: 1150 },
+  'boardTheme:blueprint': { price: 650, minElo: 1250 },
+  'boardTheme:espacial': { price: 900, minElo: 1400 },
+  // Relojes
   'clockStyle:mecanico': { price: 0, minElo: 0 },
-  'clockStyle:digital': { price: 180, minElo: 0 },
-  'clockStyle:dorado': { price: 340, minElo: 1200 },
-  'clockStyle:cyber': { price: 480, minElo: 1400 },
+  'clockStyle:arena': { price: 200, minElo: 0 },
+  'clockStyle:neon': { price: 300, minElo: 0 },
+  'clockStyle:oro': { price: 350, minElo: 0 },
+  'clockStyle:cuantico': { price: 550, minElo: 1150 },
+  'clockStyle:holografico': { price: 700, minElo: 1250 },
+  'clockStyle:titanio': { price: 950, minElo: 1400 },
 };
+
+async function cargarCatalogoDesdeFrontend() {
+  const url = process.env.FRONTEND_GAMEDATA_URL;
+  if (!url) return 0;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const code = await res.text();
+    const regex = /item\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'[^']*'\s*,\s*(\d+)\s*,\s*(\d+)/g;
+    let match;
+    let count = 0;
+    while ((match = regex.exec(code)) !== null) {
+      const [, category, id, price, minElo] = match;
+      CATALOGO_TIENDA_COMPAT[`${category}:${id}`] = {
+        price: Number(price),
+        minElo: Number(minElo),
+      };
+      count++;
+    }
+    console.log(`✅ Catálogo sincronizado automáticamente desde GitHub (${count} ítems)`);
+    return count;
+  } catch (err) {
+    console.error('⚠️ No se pudo sincronizar el catálogo desde GitHub (usando respaldo local):', err.message);
+    return 0;
+  }
+}
+
+cargarCatalogoDesdeFrontend();
+
+// Endpoint opcional para recargar el catálogo desde GitHub sin reiniciar Render
+app.post('/api/shop/sync-catalog', async (req, res) => {
+  const count = await cargarCatalogoDesdeFrontend();
+  return res.status(200).json({
+    exito: true,
+    sincronizadosDesdeGithub: count,
+    totalEnCatalogo: Object.keys(CATALOGO_TIENDA_COMPAT).length,
+  });
+});
 
 function extraerTokenBearer(req) {
   const auth = String(req.headers.authorization || '');
@@ -1782,7 +1832,7 @@ Contexto actual del jugador:
 
 Reglas de Krono Chess que debes conocer:
 - Elo inicial: 1000. Solo cambian Elo las partidas públicas del Lobby Online de al menos 4 jugadas completas (8 medios movimientos). Los bots y salas privadas no cambian Elo.
-- Monedas: se inicia con 200. Se ganan en partidas públicas (+30 victoria, +15 tablas, +5 derrota completa, 0 abandono) y al vencer bots. Los cosméticos comprados se conservan para siempre aunque luego baje el Elo.
+- Monedas: se inicia con 200. Se ganan en partidas públicas (+30 victoria, +15 tablas, +10 derrota completa, 0 abandono) y al vencer bots. Los cosméticos comprados se conservan para siempre aunque luego baje el Elo.
 - Análisis: botones Atrás/Adelante debajo del tablero muestran errores, mejores jugadas y una flecha cian.
 
 Instrucciones:
