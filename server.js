@@ -1499,7 +1499,12 @@ function formatearUsuarioAppTsx(u) {
     wins: u.partidasGanadas || 0,
     losses: u.partidasPerdidas || 0,
     draws: u.partidasEmpatadas || 0,
-    unlockedIds: Array.isArray(u.cosmeticosComprados) ? u.cosmeticosComprados : [],
+    unlockedIds: Array.isArray(u.cosmeticosComprados)
+  ? Array.from(new Set([
+      ...u.cosmeticosComprados,
+      ...u.cosmeticosComprados.map((k) => String(k).includes(':') ? String(k).split(':')[1] : String(k))
+    ]))
+  : [],
     botsVencidos: Array.isArray(u.botsVencidos) ? u.botsVencidos : [],
     equipped: u.cosmeticosEquipados || {},
     historialPartidas: Array.isArray(u.historialPartidas) ? u.historialPartidas : [],
@@ -1579,7 +1584,10 @@ app.post('/api/shop/buy', async (req, res) => {
         });
       }
       user.monedas = monedasActuales - info.price;
-      user.cosmeticosComprados.push(itemKey);
+     user.cosmeticosComprados.push(itemKey);
+if (!user.cosmeticosComprados.includes(id)) {
+  user.cosmeticosComprados.push(id);
+}
     }
 
     user.cosmeticosEquipados[cat] = id;
