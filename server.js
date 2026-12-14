@@ -150,6 +150,47 @@ app.get('/api/usuario/publico/:nombreUsuario', async (req, res) => {
 });
 
 // ==========================================
+// TOP 10 ELO (LEADERBOARD)
+// ==========================================
+const obtenerTopEloHandler = async (req, res) => {
+  try {
+    const topUsers = await User.find({})
+      .sort({ elo: -1, partidasGanadas: -1, _id: 1 })
+      .limit(10)
+      .select('usuario elo partidasGanadas partidasEmpatadas partidasPerdidas cosmeticosEquipados')
+      .lean();
+
+    const ranking = topUsers.map((u) => ({
+      id: String(u._id),
+      username: u.usuario,
+      usuario: u.usuario,
+      elo: u.elo ?? 1000,
+      wins: u.partidasGanadas || 0,
+      draws: u.partidasEmpatadas || 0,
+      losses: u.partidasPerdidas || 0,
+      frame: u.cosmeticosEquipados?.frame || 'acero',
+      emblem: u.cosmeticosEquipados?.emblem || null,
+    }));
+
+    return res.status(200).json({
+      exito: true,
+      ranking,
+      players: ranking,
+    });
+  } catch (error) {
+    console.error('Error al obtener Top 10 Elo:', error);
+    return res.status(500).json({
+      exito: false,
+      mensaje: 'Error interno al obtener el ranking Top Elo.',
+    });
+  }
+};
+
+app.get('/api/leaderboard', obtenerTopEloHandler);
+app.get('/api/ranking', obtenerTopEloHandler);
+app.get('/api/top-elo', obtenerTopEloHandler);
+
+// ==========================================
 // RUTA DE TIENDA, MONEDAS Y COSMÉTICOS
 // ==========================================
 app.post('/api/monedas/comprar', async (req, res) => {
@@ -831,10 +872,10 @@ async function cerrarPartida(salaId, winner, reason, abandonaSocketId = null) {
         }
 
         userDocW.monedas = (userDocW.monedas ?? 200) + coinsW;
-        userDocW.partidasJugadas += 1;
-        if (winner === 'w') userDocW.partidasGanadas += 1;
-        else if (winner === 'b') userDocW.partidasPerdidas += 1;
-        else userDocW.partidasEmpatadas += 1;
+        userDocW.partidasJugadas = (userDocW.partidasJugadas || 0) + 1;
+        if (winner === 'w') userDocW.partidasGanadas = (userDocW.partidasGanadas || 0) + 1;
+        else if (winner === 'b') userDocW.partidasPerdidas = (userDocW.partidasPerdidas || 0) + 1;
+        else userDocW.partidasEmpatadas = (userDocW.partidasEmpatadas || 0) + 1;
         userDocW.historialPartidas.push({
           id: salaId,
           fecha: new Date(),
@@ -849,10 +890,10 @@ async function cerrarPartida(salaId, winner, reason, abandonaSocketId = null) {
         await userDocW.save();
 
         userDocB.monedas = (userDocB.monedas ?? 200) + coinsB;
-        userDocB.partidasJugadas += 1;
-        if (winner === 'b') userDocB.partidasGanadas += 1;
-        else if (winner === 'w') userDocB.partidasPerdidas += 1;
-        else userDocB.partidasEmpatadas += 1;
+        userDocB.partidasJugadas = (userDocB.partidasJugadas || 0) + 1;
+        if (winner === 'b') userDocB.partidasGanadas = (userDocB.partidasGanadas || 0) + 1;
+        else if (winner === 'w') userDocB.partidasPerdidas = (userDocB.partidasPerdidas || 0) + 1;
+        else userDocB.partidasEmpatadas = (userDocB.partidasEmpatadas || 0) + 1;
         userDocB.historialPartidas.push({
           id: salaId,
           fecha: new Date(),
