@@ -1322,7 +1322,20 @@ io.on('connection', async (socket) => {
     const ganadorColor = perdedor?.color === 'w' ? 'b' : 'w';
     await cerrarPartida(data.sala, ganadorColor, 'Rendición', socket.id);
   });
+socket.on('rechazar_revancha', (data = {}) => {
+  const salaId = data.sala;
+  const sala = salas[salaId];
+  if (!sala) return;
 
+  if (sala.revanchaVotes) {
+    sala.revanchaVotes.clear();
+  }
+
+  const j = sala.jugadores.find((p) => p.id === socket.id);
+  socket.to(salaId).emit('revancha_rechazada', {
+    de: j?.usuario || socket.data.username || 'Tu rival',
+  });
+});
   socket.on('solicitar_revancha', (data = {}) => {
     const sala = salas[data.sala];
     if (!sala) return;
@@ -1347,18 +1360,28 @@ io.on('connection', async (socket) => {
     }
   });
 
-  socket.on('salir_sala', async (data = {}) => {
-    const salaId = data.sala;
-    const sala = salas[salaId];
-    if (!sala) return;
-    if (sala.partidaIniciada && !sala.gameOver) {
-      const perdedor = sala.jugadores.find((j) => j.id === socket.id);
-      await cerrarPartida(salaId, perdedor?.color === 'w' ? 'b' : 'w', 'Abandono de sala', socket.id);
+ socket.on('salir_sala', async (data = {}) => {
+  const salaId = data.sala;
+  const sala = salas[salaId];
+  if (!sala) return;
+
+  const j = sala.jugadores.find((p) => p.id === socket.id);
+
+if (sala.partidaIniciada && !sala.gameOver) {
+    await cerrarPartida(salaId, j?.color === 'w' ? 'b' : 'w', 'Abandono de sala', socket.id);
+  } else if (sala.gameOver) {
+    if (sala.revanchaVotes) {
+      sala.revanchaVotes.clear();
     }
-    destruirSala(salaId);
-    socket.leave(salaId);
-    emitirLobbyStats();
-  });
+    socket.to(salaId).emit('revancha_rechazada', {
+      de: j?.usuario || socket.data.username || 'Tu rival',
+    });
+  }
+
+  destruirSala(salaId);
+  socket.leave(salaId);
+  emitirLobbyStats();
+});
 
   socket.on('disconnect', () => {
     global.colaEspera = global.colaEspera.filter((i) => i.socketId !== socket.id);
@@ -1382,6 +1405,13 @@ io.on('connection', async (socket) => {
           }
           delete global.temporizadoresDesconexion[socket.id];
         }, 30000);
+     } else if (sala.gameOver) {
+        if (sala.revanchaVotes) {
+          sala.revanchaVotes.delete(socket.id);
+        }
+        socket.to(salaId).emit('revancha_rechazada', {
+          de: j.usuario || 'Tu rival',
+        });
       } else if (!sala.partidaIniciada) {
         destruirSala(salaId);
       }
