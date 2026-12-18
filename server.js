@@ -1405,13 +1405,6 @@ if (sala.partidaIniciada && !sala.gameOver) {
           }
           delete global.temporizadoresDesconexion[socket.id];
         }, 30000);
-     } else if (sala.gameOver) {
-        if (sala.revanchaVotes) {
-          sala.revanchaVotes.delete(socket.id);
-        }
-        socket.to(salaId).emit('revancha_rechazada', {
-          de: j.usuario || 'Tu rival',
-        });
       } else if (!sala.partidaIniciada) {
         destruirSala(salaId);
       }
@@ -1925,7 +1918,247 @@ Instrucciones:
     });
   }
 });
+// ==========================================
+// RETOS ADAPTATIVOS CON IA (GEMINI + RESPALDO LOCAL)
+// ==========================================
+const RETOS_RESPALDO = [
+  {
+    titulo: 'Calentamiento Táctico',
+    descripcion: 'Vence a la IA manteniendo el control del centro y evitando dejar piezas sin defensa.',
+  },
+  {
+    titulo: 'Defensa Sólida',
+    descripcion: 'Juega con paciencia, protege a tu rey y aprovecha el primer error posicional de tu rival.',
+  },
+  {
+    titulo: 'Presión Constante',
+    descripcion: 'Desarrolla tus piezas rápido y busca crear amenazas antes de que el bot se enroque.',
+  },
+  {
+    titulo: 'Duelo de Estrategas',
+    descripcion: 'Domina el medio juego y convierte una pequeña ventaja de material en victoria.',
+  },
+  {
+    titulo: 'Maestro del Reloj',
+    descripcion: 'Gana la partida administrando tu tiempo con precisión bajo mayor presión.',
+  },
+];
 
+function calcularParametrosReto(nivel) {
+  const n = Math.max(1, Number(nivel) || 1);
+  let botDifficulty = 'principiante';
+  let tiempoSegundos = 600;
+
+  if (n >= 2 && n <= 3) {
+    botDifficulty = 'intermedio';
+    tiempoSegundos = 600;
+  } else if (n >= 4 && n <= 5) {
+    botDifficulty = 'intermedio';
+    tiempoSegundos = 420;
+  } else if (n >= 6 && n <= 8) {
+    botDifficulty = 'avanzado';
+    tiempoSegundos = 420;
+  } else if (n >= 9) {
+    botDifficulty = 'maestro';
+    tiempoSegundos = 300;
+  }
+
+  const colorJugador = n % 2 === 0 ? 'b' : 'w';
+  const recompensaMonedas = Math.min(250, 20 + n * 10);
+
+  return { botDifficulty, tiempoSegundos, colorJugador, recompensaMonedas };
+}
+
+function nivelInicialPorElo(elo = 1000) {
+  if (elo < 1050) return 1;
+  if (elo < 1200) return 2;
+  if (elo < 1350) return 4;
+  if (elo < 1500) return 6;
+  return 8;
+}
+
+app.post('/api/retos/generar', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) {
+      return res.status(401).json({ exito: false, mensaje: 'Inicia sesión para jugar Retos IA.' });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ exito: false, mensaje: 'Usuario no encontrado.' });
+    }
+
+    if (!user.retoIA) {
+      user.retoIA = {
+        nivel: nivelInicialPorElo(user.elo ?? 1000),
+        racha: 0,
+        completados: 0,
+        retoActual: {},
+      };
+    }
+
+    // Si es la primera vez (0 completados y sin reto previo), ajustar nivel inicial al Elo
+    if ((user.retoIA.completados || 0) === 0 && !user.retoIA.retoActual?.id) {
+      user.retoIA.nivel = nivelInicialPorElo(user.elo ?? 1000);
+    }
+
+    const nivel = user.retoIA.nivel || 1;
+    const { botDifficulty, tiempoSegundos, colorJugador, recompensaMonedas } =
+      calcularParametrosReto(nivel);
+
+    // Respaldo local por defecto
+    const idxRespaldo = (nivel - 1) % RETOS_RESPALDO.length;
+    let titulo = `${RETOS_RESPALDO[idxRespaldo].titulo} (Nv. ${nivel})`;
+    let descripcion = `${RETOS_RESPALDO[idxRespaldo].descripcion} Juegas con ${
+      colorJugador === 'w' ? 'Blancas' : 'Negras'
+    } vs bot ${botDifficulty}.`;
+    let origen = 'local';
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (apiKey) {
+      try {
+        const prompt = `Genera un reto de ajedrez en español para Krono Chess.
+Datos del jugador:
+- Elo: ${user.elo ?? 1000}
+- Nivel de reto actual: ${nivel}
+- Racha de victorias: ${user.retoIA.racha || 0}
+- Dificultad del bot asignada: ${botDifficulty}
+- Color del jugador: ${colorJugador === 'w' ? 'Blancas' : 'Negras'}
+- Tiempo: ${Math.round(tiempoSegundos / 60)} minutos
+
+Responde ÚNICAMENTE con un objeto JSON válido con este formato exacto:
+{"titulo": "máximo 5 palabras", "descripcion": "máximo 22 palabras motivando el reto"}`;
+
+        const aiRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: {
+                temperature: 0.7,
+                maxOutputTokens: 120,
+              },
+            }),
+          }
+        );
+
+        if (aiRes.ok) {
+          const aiData = await aiRes.json();
+          const rawText = aiData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const limpio = rawText.replace(/```json|```/gi, '').trim();
+          const parsed = JSON.parse(limpio);
+          if (parsed?.titulo && parsed?.descripcion) {
+            titulo = String(parsed.titulo).trim().slice(0, 60);
+            descripcion = String(parsed.descripcion).trim().slice(0, 180);
+            origen = 'gemini';
+          }
+        }
+      } catch (aiErr) {
+        console.warn('Usando reto de respaldo local:', aiErr.message);
+      }
+    }
+
+    const nuevoReto = {
+      id: `RETO_${Date.now()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      titulo,
+      descripcion,
+      botDifficulty,
+      tiempoSegundos,
+      recompensaMonedas,
+      colorJugador,
+      completado: false,
+    };
+
+    user.retoIA.retoActual = nuevoReto;
+    user.markModified('retoIA');
+    await user.save();
+
+    return res.status(200).json({
+      exito: true,
+      origen,
+      nivel: user.retoIA.nivel,
+      racha: user.retoIA.racha || 0,
+      completados: user.retoIA.completados || 0,
+      reto: nuevoReto,
+      usuario: formatearUsuarioAppTsx(user),
+    });
+  } catch (err) {
+    console.error('Error en /api/retos/generar:', err);
+    return res.status(500).json({ exito: false, mensaje: 'Error interno al generar el reto.' });
+  }
+});
+
+app.post('/api/retos/completar', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) {
+      return res.status(401).json({ exito: false, mensaje: 'Sesión inválida.' });
+    }
+
+    const { retoId, gano } = req.body || {};
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ exito: false, mensaje: 'Usuario no encontrado.' });
+    }
+
+    const actual = user.retoIA?.retoActual;
+    if (!actual || !actual.id || (retoId && actual.id !== String(retoId))) {
+      return res.status(400).json({ exito: false, mensaje: 'El reto no coincide o no existe.' });
+    }
+
+    if (actual.completado) {
+      return res.status(200).json({
+        exito: true,
+        alreadyClaimed: true,
+        coinsEarned: 0,
+        nivel: user.retoIA.nivel,
+        racha: user.retoIA.racha,
+        usuario: formatearUsuarioAppTsx(user),
+      });
+    }
+
+    if (!gano) {
+      user.retoIA.racha = 0;
+      user.markModified('retoIA');
+      await user.save();
+      return res.status(200).json({
+        exito: true,
+        ganado: false,
+        coinsEarned: 0,
+        nivel: user.retoIA.nivel,
+        racha: 0,
+        mensaje: '¡Buen intento! Tu racha se reinició, inténtalo de nuevo.',
+        usuario: formatearUsuarioAppTsx(user),
+      });
+    }
+
+    const coinsEarned = Number(actual.recompensaMonedas || 30);
+    user.monedas = (user.monedas ?? 200) + coinsEarned;
+    user.retoIA.retoActual.completado = true;
+    user.retoIA.nivel = (user.retoIA.nivel || 1) + 1;
+    user.retoIA.racha = (user.retoIA.racha || 0) + 1;
+    user.retoIA.completados = (user.retoIA.completados || 0) + 1;
+    user.markModified('retoIA');
+    await user.save();
+
+    return res.status(200).json({
+      exito: true,
+      ganado: true,
+      coinsEarned,
+      nuevoNivel: user.retoIA.nivel,
+      racha: user.retoIA.racha,
+      completados: user.retoIA.completados,
+      mensaje: `¡Reto superado! Ganaste +${coinsEarned} monedas. Siguiente reto: Nivel ${user.retoIA.nivel}.`,
+      usuario: formatearUsuarioAppTsx(user),
+    });
+  } catch (err) {
+    console.error('Error en /api/retos/completar:', err);
+    return res.status(500).json({ exito: false, mensaje: 'Error interno al completar el reto.' });
+  }
+});
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
   console.log(`Servidor corriendo en el puerto ${PORT}`);
