@@ -52,11 +52,32 @@ const userSchema = new mongoose.Schema({
   // ==========================================
   monedas: { type: Number, default: 200 },
   botsVencidos: { type: [String], default: [] },
+
   // ==========================================
   // COFRE DE ANUNCIOS RECOMPENSADOS (5 DIARIOS)
   // ==========================================
   anunciosVistosHoy: { type: Number, default: 0 },
   fechaUltimoAnuncio: { type: String, default: '' }, // Formato YYYY-MM-DD (Hora México)
+
+  // ==========================================
+  // RETOS ADAPTATIVOS CON IA
+  // ==========================================
+  retoIA: {
+    nivel: { type: Number, default: 1 },
+    racha: { type: Number, default: 0 },
+    completados: { type: Number, default: 0 },
+    retoActual: {
+      id: { type: String, default: null },
+      titulo: { type: String, default: '' },
+      descripcion: { type: String, default: '' },
+      botDifficulty: { type: String, default: 'principiante' },
+      tiempoSegundos: { type: Number, default: 600 },
+      recompensaMonedas: { type: Number, default: 30 },
+      colorJugador: { type: String, default: 'w' },
+      completado: { type: Boolean, default: false }
+    }
+  },
+
   cosmeticosComprados: { 
     type: [String], 
     default: [
