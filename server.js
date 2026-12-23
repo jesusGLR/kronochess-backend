@@ -12,6 +12,7 @@ app.use(cors());
 app.use(express.json());
 
 global.temporizadoresDesconexion = {};
+global.usuariosConectados = {};
 
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -1532,6 +1533,10 @@ function formatearUsuarioAppTsx(u) {
     equipped: u.cosmeticosEquipados || {},
     historialPartidas: Array.isArray(u.historialPartidas) ? u.historialPartidas : [],
     anunciosVistosHoy: u.fechaUltimoAnuncio === obtenerFechaHoyMexico() ? (u.anunciosVistosHoy || 0) : 0,
+    coachUsadosHoy: u.coachFechaUltimoUso === obtenerFechaHoyMexico() ? (u.coachUsadosHoy || 0) : 0,
+    esPro: Boolean(u.esPro),
+    retoNivel: u.retoIA?.nivel || 1,
+    retoRacha: u.retoIA?.racha || 0,
     fechaUltimoAnuncio: u.fechaUltimoAnuncio || '',
     history: Array.isArray(u.historialPartidas)
       ? u.historialPartidas.map((h, idx) => ({
@@ -2157,6 +2162,163 @@ app.post('/api/retos/completar', async (req, res) => {
   } catch (err) {
     console.error('Error en /api/retos/completar:', err);
     return res.status(500).json({ exito: false, mensaje: 'Error interno al completar el reto.' });
+  }
+});
+// ==========================================
+// COACH IA RENTABLE (CACHÉ + LÍMITE DIARIO + MONEDAS)
+// ==========================================
+const COACH_COSTO_MONEDAS = 25;
+const COACH_GRATIS_FREE_DIA = 1;
+const COACH_GRATIS_PRO_DIA = 10;
+const COACH_COOLDOWN_MS = 10 * 1000;
+
+const coachCache = new Map();       // clave: "fen|pregunta" -> { respuesta, ts }
+const coachCooldowns = new Map();   // clave: userId -> ultimoTimestamp
+
+app.post('/api/coach/analizar', async (req, res) => {
+  try {
+    const userId = extraerTokenBearer(req);
+    if (!esObjectIdValido(userId)) {
+      return res.status(401).json({
+        exito: false,
+        mensaje: 'Inicia sesión para usar el Coach IA.',
+      });
+    }
+
+    const { fen, pregunta = '¿Cuál es mi mejor jugada?', historial = [], colorJugador = 'w' } = req.body || {};
+    if (!fen || typeof fen !== 'string') {
+      return res.status(400).json({ exito: false, mensaje: 'Posición FEN inválida.' });
+    }
+
+    const preguntaLimpia = String(pregunta).trim().slice(0, 120) || '¿Cuál es mi mejor jugada?';
+
+    // Anti-spam: cooldown de 10s por usuario
+    const ahora = Date.now();
+    const ultimoUso = coachCooldowns.get(userId) || 0;
+    if (ahora - ultimoUso < COACH_COOLDOWN_MS) {
+      const segs = Math.ceil((COACH_COOLDOWN_MS - (ahora - ultimoUso)) / 1000);
+      return res.status(429).json({
+        exito: false,
+        mensaje: `Espera ${segs}s antes de hacer otra pregunta al Coach.`,
+      });
+    }
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ exito: false, mensaje: 'Usuario no encontrado.' });
+    }
+
+    const hoy = obtenerFechaHoyMexico();
+    if (user.coachFechaUltimoUso !== hoy) {
+      user.coachUsadosHoy = 0;
+      user.coachFechaUltimoUso = hoy;
+    }
+
+    const esPro = Boolean(user.esPro);
+    const limiteGratis = esPro ? COACH_GRATIS_PRO_DIA : COACH_GRATIS_FREE_DIA;
+    const usadosHoy = user.coachUsadosHoy || 0;
+    const usaGratis = usadosHoy < limiteGratis;
+    const costo = usaGratis ? 0 : COACH_COSTO_MONEDAS;
+
+    if (!usaGratis && (user.monedas ?? 200) < costo) {
+      return res.status(400).json({
+        exito: false,
+        codigo: 'MONEDAS_INSUFICIENTES',
+        mensaje: `Ya usaste tu consulta gratis de hoy. Necesitas ${costo} monedas (tienes ${user.monedas ?? 0}). Abre un Cofre de Anuncios para ganar monedas.`,
+        coachUsadosHoy: usadosHoy,
+        limiteGratis,
+        costoMonedas: costo,
+      });
+    }
+
+    // 1. Revisar caché por FEN + pregunta (ahorro del 100% en posiciones repetidas)
+    const cacheKey = `${fen.trim()}|${preguntaLimpia.toLowerCase()}`;
+    let respuestaTexto = coachCache.get(cacheKey)?.respuesta || null;
+    let origen = 'cache';
+
+    if (!respuestaTexto) {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        return res.status(503).json({
+          exito: false,
+          mensaje: 'El Coach IA aún no tiene configurada GEMINI_API_KEY en el servidor.',
+        });
+      }
+
+      const ultimasJugadas = Array.isArray(historial) ? historial.slice(-6).join(' ') : '';
+      const ladoTexto = colorJugador === 'b' ? 'Negras' : 'Blancas';
+
+      const prompt = `Eres un Coach de ajedrez de élite en Krono Chess.
+Posición actual (FEN): ${fen}
+El jugador lleva: ${ladoTexto}
+Últimas jugadas: ${ultimasJugadas || 'Inicio de partida'}
+Pregunta del jugador: "${preguntaLimpia}"
+
+Reglas estrictas de respuesta:
+- Responde en español en MÁXIMO 2 o 3 líneas cortas y directas.
+- Indica una jugada concreta o idea clara y el porqué en lenguaje sencillo.
+- Prohibido usar saludos, rodeos o párrafos largos.`;
+
+      const aiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.4,
+              maxOutputTokens: 160,
+            },
+          }),
+        }
+      );
+
+      if (!aiRes.ok) {
+        return res.status(502).json({
+          exito: false,
+          mensaje: 'El Coach IA está ocupado en este momento. Intenta en unos segundos.',
+        });
+      }
+
+      const aiData = await aiRes.json();
+      respuestaTexto =
+        aiData?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ||
+        'No pude analizar esta posición en este momento.';
+      origen = 'gemini';
+
+      // Guardar en caché (máximo 1500 posiciones en RAM)
+      coachCache.set(cacheKey, { respuesta: respuestaTexto, ts: ahora });
+      if (coachCache.size > 1500) {
+        const firstKey = coachCache.keys().next().value;
+        coachCache.delete(firstKey);
+      }
+    }
+
+    // 2. Descontar cuota gratis o monedas
+    user.coachUsadosHoy = usadosHoy + 1;
+    if (costo > 0) {
+      user.monedas = Math.max(0, (user.monedas ?? 200) - costo);
+    }
+    await user.save();
+    coachCooldowns.set(userId, ahora);
+
+    return res.status(200).json({
+      exito: true,
+      origen,
+      respuesta: respuestaTexto,
+      costoCobrado: costo,
+      coachUsadosHoy: user.coachUsadosHoy,
+      limiteGratis,
+      gratisRestantes: Math.max(0, limiteGratis - user.coachUsadosHoy),
+      usuario: formatearUsuarioAppTsx(user),
+    });
+  } catch (err) {
+    console.error('Error en /api/coach/analizar:', err);
+    return res.status(500).json({
+      exito: false,
+      mensaje: 'Error interno al consultar el Coach IA.',
+    });
   }
 });
 const PORT = process.env.PORT || 3000;
