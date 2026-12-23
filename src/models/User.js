@@ -77,6 +77,12 @@ const userSchema = new mongoose.Schema({
       completado: { type: Boolean, default: false }
     }
   },
+  // ==========================================
+  // COACH IA
+  // ==========================================
+  coachUsadosHoy: { type: Number, default: 0 },
+  coachFechaUltimoUso: { type: String, default: '' },
+  esPro: { type: Boolean, default: false },
 
   cosmeticosComprados: { 
     type: [String], 
