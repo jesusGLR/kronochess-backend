@@ -2255,6 +2255,7 @@ El jugador lleva: ${ladoTexto}
 Pregunta del jugador: "${preguntaLimpia}"
 
 Reglas estrictas de respuesta:
+- PROHIBIDO usar notación algebraica en inglés o abreviaturas (NO escribas Ba6, Nf3, Qd6, exd4). Escribe siempre la jugada en palabras en español (ejemplo: "mueve tu Alfil a a6", "mueve tu Caballo a f3", "captura con tu peón en d4").
 - Responde en español en MÁXIMO 2 o 3 líneas cortas y directas.
 - Indica una jugada concreta o idea clara y el porqué en lenguaje sencillo.
 - Prohibido usar saludos, rodeos o párrafos largos.
