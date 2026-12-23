@@ -2248,7 +2248,7 @@ app.post('/api/coach/analizar', async (req, res) => {
       const ultimasJugadas = Array.isArray(historial) ? historial.slice(-6).join(' ') : '';
       const ladoTexto = colorJugador === 'b' ? 'Negras' : 'Blancas';
 
-      const prompt = `Eres un Coach de ajedrez de élite en Krono Chess.
+     const prompt = `Eres un Coach de ajedrez de élite en Krono Chess.
 Posición actual (FEN): ${fen}
 El jugador lleva: ${ladoTexto}
 Últimas jugadas: ${ultimasJugadas || 'Inicio de partida'}
@@ -2257,7 +2257,10 @@ Pregunta del jugador: "${preguntaLimpia}"
 Reglas estrictas de respuesta:
 - Responde en español en MÁXIMO 2 o 3 líneas cortas y directas.
 - Indica una jugada concreta o idea clara y el porqué en lenguaje sencillo.
-- Prohibido usar saludos, rodeos o párrafos largos.`;
+- Prohibido usar saludos, rodeos o párrafos largos.
+- NO uses Markdown ni asteriscos (**). Escribe en texto plano.
+- Usa nombres de piezas en español (por ejemplo: Dama a d6, Caballo a f3) en lugar de solo notación en inglés.
+- Habla directamente al jugador en segunda persona ("tú"). No menciones "Krono Chess" en las felicitaciones.`;
 
       const aiRes = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
